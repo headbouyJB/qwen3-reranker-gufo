@@ -53,10 +53,22 @@ with the layer count.
 
 ## Layer order
 
-For every layer: `AddNorm(resid)` -> qkv GEMM with a fused epilogue (qk-norm + RoPE, f16 K/V/Q written in the attention
-fragment layouts) -> packed causal attention (one launch per micro-batch, bf16 context) -> O GEMM adding into the fp32
-residual -> `AddNorm` -> gate/up GEMM with fused SiLU * mul (bf16 out) -> down GEMM adding into the residual. The final add is folded into the head
-kernel in the trimmed case. Operand row pitches are k + 64 (weights are repacked at load) to avoid a 2 KB aliasing penalty.
+For every layer: `AddNorm(resid)` (layer 0 only; later layers get their input norm from the previous layer's down GEMM) -> qkv GEMM with a
+fused epilogue (qk-norm + RoPE, f16 K/V/Q written in the attention fragment layouts) -> packed causal attention (one launch per
+micro-batch, bf16 context) -> O GEMM adding into the fp32 residual, whose epilogue also writes the post-attention norm -> gate/up
+GEMM with fused SiLU * mul (bf16 out) -> down GEMM adding into the residual, whose epilogue also writes the next layer's input norm.
+The final add is folded into the head kernel in the trimmed case. Operand row pitches are k + 64 (weights are repacked at load) to
+avoid a 2 KB aliasing penalty; the fp32 residual rows are padded by 128 bytes for the same reason.
+
+Fused norms. The block of a token tile that finishes last (a per-tile arrival counter, reset by that block; no block ever waits)
+normalises the tile's rows from the residual its siblings just wrote, with the arithmetic and the summation order of the separate
+row-norm kernel (thread T of 256 sums elements T + 256 i with fma in order i, a xor butterfly over each 32-lane wave, the eight wave
+sums added in order); the result is bit-identical (margins and the served dump unchanged). One wave takes one row; its lanes carry
+the same 256 chains.
+
+GEMM schedule. A block is 128 features x 256 tokens; blocks run in groups of feature tiles over all token tiles, the group sized by the
+weights it keeps resident (8 MiB, 32 tiles at k = 1024). Group, prefetch depth and the micro-batch budget change which block runs when and
+what is packed together, never what one output element sums.
 
 Attention: sequences own 32-aligned key slots; query work is a table of 16-query tiles; keys are walked in chunks of 32 from
 the start of each sequence, softmax statistics updated once per chunk in the base-2 domain, P rounded to f16, denominator
@@ -66,7 +78,7 @@ added on the VALU in fixed order; all other groups are fully valid or fully mask
 
 ## Exact savings
 
-- **Varlen packing.** All pairs of a request are one packed forward (up to `max_batch_tokens` = 16,384 tokens per
+- **Varlen packing.** All pairs of a request are one packed forward (up to `max_batch_tokens` = 49,152 tokens per
   forward by default; a longer pair runs alone). Each token attends only inside its own pair.
 - **Two-row head.** Only rows 9693 and 2152 of the head matrix are read, once per pair.
 - **Last-layer trim.** In the last layer every token still needs K and V, but Q, attention, the O projection, the FFN

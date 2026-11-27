@@ -34,6 +34,16 @@ Build labels such as `d6b01d4` name pre-publication development builds; they are
 | direct-A GEMM, opt-in prefix (`725b7d0`) | QWEN3_RERANKER_PREFIX=1 (opt-in) (variable removed; sharing is now the default) | 1.42 s | 30.1k | 58% |
 | canonical tiling, shared prefix on (default) (`d6b01d4`) | canonical tiling: prefix shared, bit-identical to a full prefill by construction | 1.42 s | 30.1k | 58% |
 | canonical tiling, prefix off (`d6b01d4`) | QWEN3_RERANKER_NO_PREFIX=1: every pair recomputes its prefix | 1.50 s | 28.4k | 55% |
+| round 2 start, re-measured (canonical tiling, shared prefix on) (`d00b7c0`) | the published state, measured again on the day of round 2 for a like-for-like start | 1.41 s | 30.2k | 59% |
+| norms fused into the O and down GEMMs (`ad65f29`) | the last tile block of each token tile normalises its finished rows (byte-identical margins) | 1.37 s | 31.3k | 61% |
+| attention: identity work skipped (`3592e33`) | o *= corr skipped when corr == 1, causal-mask selects only in diagonal chunks (byte-identical) | 1.36 s | 31.4k | 61% |
+| prompts built on threads (`f66bdbc`) | host side: tokenizing the 40 documents on up to 8 threads (22 ms to 4 ms) | 1.34 s | 31.9k | 62% |
+| attention: V fragments read in full (`df76058`) | PV step reads each V fragment with two 16 B LDS reads instead of read plus lane exchange | 1.33 s | 32.2k | 62% |
+| attention: every other K fragment read in full (`580a1f0`) | mixed half and full reads of K fragments | 1.33 s | 32.2k | 62% |
+| micro-batch 49,152 tokens (`06323a9`) | default tokens per forward 16,384 to 49,152: this 42,765-token request runs as one forward (larger requests still split) | 1.29 s | 33.2k | 65% |
+| GEMM raster group by weight size (`926f3ca`) | feature-tile group of 32 at k = 1024 (was 8) | 1.26 s | 33.9k | 66% |
+| residual pitch padded (round 2 final) (`f79ca8d`) | fp32 residual rows padded by 128 bytes | 1.26 s | 33.9k | 66% |
+| round 2 final, prefix off (`f79ca8d`) | QWEN3_RERANKER_NO_PREFIX=1: every pair recomputes its prefix; same margins (md5 750fe577...) | 1.32 s | 32.3k | 63% |
 
 Reference points (not re-measured here; sources: `docs/dev/llama_cpp_reference.md`): llama.cpp Vulkan on the same
 hardware, Q8_0 weights, serial per-pair graphs: 3.64 s (best run) and 3.97 s (re-measured the day before this work).
@@ -43,39 +53,53 @@ Its quality is in `docs/QUALITY.md`.
 
 Ceilings: GEMM 0.754 s, attention 0.105 s, elementwise (norms, rope, silu, gathers) about 0.05 s.
 
-| Build | GEMM s (% of ceiling) | Attention s (%) | Elementwise s (%) | Sum of stages s | Request s |
-|---|---|---|---|---|---|
-| baseline | 1.979 (38%) | 0.622 (17%) | 0.472 (11%) | 3.072 | 3.09 |
-| GEMM set | 1.120 (67%) | 0.612 (17%) | 0.209 (24%) | 1.940 | 1.96 |
-| attention, shared prefix off | 1.231 (61%) | 0.204 (52%) | 0.071 (71%) | 1.506 | 1.53 |
-| attention, opt-in prefix (not exact) | 1.136 (66%) | 0.200 (52%) | 0.067 (75%) | 1.403 | 1.43 |
-| causal attention, prefix off | 1.223 (62%) | 0.211 (50%) | 0.071 (70%) | 1.505 | 1.53 |
-| causal attention + shared prefix (was default) | 1.153 (65%) | 0.219 (48%) | 0.068 (74%) | 1.440 | 1.47 |
-| review fixes, prefix off (default) | 1.235 (61%) | 0.214 (49%) | 0.071 (71%) | 1.519 | 1.54 |
-| review fixes, opt-in prefix | 1.160 (65%) | 0.221 (48%) | 0.067 (74%) | 1.448 | 1.47 |
-| direct-A GEMM, prefix off (default) | 1.171 (64%) | 0.209 (50%) | 0.073 (69%) | 1.452 | 1.48 |
-| direct-A GEMM, opt-in prefix | 1.110 (68%) | 0.216 (49%) | 0.068 (73%) | 1.394 | 1.42 |
-| canonical tiling, shared prefix on (default) | 1.112 (68%) | 0.216 (49%) | 0.068 (73%) | 1.397 | 1.42 |
-| canonical tiling, prefix off | 1.187 (64%) | 0.220 (48%) | 0.072 (69%) | 1.479 | 1.50 |
+| Build | GEMM s (% of ceiling) | Attention s (%) | Elementwise s (%) | GEMM + elementwise s (% of 0.804) | Sum of stages s | Request s |
+|---|---|---|---|---|---|---|
+| baseline | 1.979 (38%) | 0.622 (17%) | 0.472 (11%) | 2.451 (33%) | 3.072 | 3.09 |
+| GEMM set | 1.120 (67%) | 0.612 (17%) | 0.209 (24%) | 1.328 (61%) | 1.940 | 1.96 |
+| attention, shared prefix off | 1.231 (61%) | 0.204 (52%) | 0.071 (71%) | 1.302 (62%) | 1.506 | 1.53 |
+| attention, opt-in prefix (not exact) | 1.136 (66%) | 0.200 (52%) | 0.067 (75%) | 1.203 (67%) | 1.403 | 1.43 |
+| causal attention, prefix off | 1.223 (62%) | 0.211 (50%) | 0.071 (70%) | 1.294 (62%) | 1.505 | 1.53 |
+| causal attention + shared prefix (was default) | 1.153 (65%) | 0.219 (48%) | 0.068 (74%) | 1.220 (66%) | 1.440 | 1.47 |
+| review fixes, prefix off (default) | 1.235 (61%) | 0.214 (49%) | 0.071 (71%) | 1.305 (62%) | 1.519 | 1.54 |
+| review fixes, opt-in prefix | 1.160 (65%) | 0.221 (48%) | 0.067 (74%) | 1.227 (66%) | 1.448 | 1.47 |
+| direct-A GEMM, prefix off (default) | 1.171 (64%) | 0.209 (50%) | 0.073 (69%) | 1.244 (65%) | 1.452 | 1.48 |
+| direct-A GEMM, opt-in prefix | 1.110 (68%) | 0.216 (49%) | 0.068 (73%) | 1.178 (68%) | 1.394 | 1.42 |
+| canonical tiling, shared prefix on (default) | 1.112 (68%) | 0.216 (49%) | 0.068 (73%) | 1.181 (68%) | 1.397 | 1.42 |
+| canonical tiling, prefix off | 1.187 (64%) | 0.220 (48%) | 0.072 (69%) | 1.260 (64%) | 1.479 | 1.50 |
+| round 2 start, re-measured (canonical tiling, shared prefix on) | 1.106 (68%) | 0.215 (49%) | 0.068 (73%) | 1.174 (68%) | 1.390 | 1.41 |
+| norms fused into the O and down GEMMs | 1.120 (67%) | 0.215 (49%) | in GEMM | 1.127 (71%) | 1.342 | 1.37 |
+| attention: identity work skipped | 1.123 (67%) | 0.207 (51%) | in GEMM | 1.130 (71%) | 1.337 | 1.36 |
+| prompts built on threads | 1.120 (67%) | 0.207 (51%) | in GEMM | 1.127 (71%) | 1.333 | 1.34 |
+| attention: V fragments read in full | 1.117 (67%) | 0.198 (53%) | in GEMM | 1.124 (72%) | 1.322 | 1.33 |
+| attention: every other K fragment read in full | 1.117 (67%) | 0.196 (53%) | in GEMM | 1.124 (72%) | 1.320 | 1.33 |
+| micro-batch 49,152 tokens | 1.078 (70%) | 0.195 (54%) | in GEMM | 1.084 (74%) | 1.279 | 1.29 |
+| GEMM raster group by weight size | 1.051 (72%) | 0.195 (54%) | in GEMM | 1.057 (76%) | 1.252 | 1.26 |
+| residual pitch padded (round 2 final) | 1.051 (72%) | 0.195 (54%) | in GEMM | 1.057 (76%) | 1.252 | 1.26 |
+| round 2 final, prefix off | 1.113 (68%) | 0.197 (53%) | in GEMM | 1.119 (72%) | 1.316 | 1.32 |
 
 ## Per-stage profile (ms per request)
 
-| Stage | baseline | GEMM set | attention, shared prefix off | attention, opt-in prefix (not exact) | causal attention, prefix off | causal attention + shared prefix (was default) | review fixes, prefix off (default) | review fixes, opt-in prefix | direct-A GEMM, prefix off (default) | direct-A GEMM, opt-in prefix | canonical tiling, shared prefix on (default) | canonical tiling, prefix off |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| gemm_qkv | 555.3 | 298.5 | 373.5 | 346.4 | 370.3 | 352.4 | 373.6 | 354.4 | 352.6 | 335.1 | 335.5 | 353.6 |
-| qkv_prep | 146.4 | 144.7 | 3.5 | 3.5 | 3.5 | 3.5 | 3.5 | 3.5 | 3.8 | 3.7 | 3.6 | 3.6 |
-| attention | 621.9 | 612.0 | 203.9 | 200.2 | 211.4 | 219.5 | 213.9 | 221.0 | 208.6 | 216.0 | 216.0 | 219.6 |
-| gemm_o | 306.9 | 157.8 | 168.5 | 155.0 | 166.7 | 156.4 | 168.8 | 158.5 | 156.2 | 150.8 | 152.3 | 160.6 |
-| norm | 159.1 | 62.8 | 66.0 | 62.4 | 66.4 | 62.9 | 66.0 | 62.5 | 67.8 | 63.7 | 63.5 | 67.5 |
-| gemm_gate_up | 804.7 | 425.1 | 447.3 | 412.9 | 443.2 | 418.0 | 448.5 | 419.3 | 410.6 | 382.9 | 382.6 | 409.5 |
-| silu_mul | 165.4 | - | - | - | - | - | - | - | - | - | - | - |
-| gemm_down | 311.7 | 238.2 | 242.2 | 221.5 | 242.6 | 225.8 | 243.6 | 227.5 | 251.3 | 240.8 | 241.9 | 263.7 |
-| embed | 1.1 | 1.1 | 1.3 | 1.1 | 1.3 | 1.3 | 1.1 | 1.1 | 1.3 | 1.0 | 1.0 | 1.1 |
-| head | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| Stage | baseline | GEMM set | attention, shared prefix off | attention, opt-in prefix (not exact) | causal attention, prefix off | causal attention + shared prefix (was default) | review fixes, prefix off (default) | review fixes, opt-in prefix | direct-A GEMM, prefix off (default) | direct-A GEMM, opt-in prefix | canonical tiling, shared prefix on (default) | canonical tiling, prefix off | round 2 start, re-measured (canonical tiling, shared prefix on) | norms fused into the O and down GEMMs | attention: identity work skipped | prompts built on threads | attention: V fragments read in full | attention: every other K fragment read in full | micro-batch 49,152 tokens | GEMM raster group by weight size | residual pitch padded (round 2 final) | round 2 final, prefix off |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| gemm_qkv | 555.3 | 298.5 | 373.5 | 346.4 | 370.3 | 352.4 | 373.6 | 354.4 | 352.6 | 335.1 | 335.5 | 353.6 | 334.4 | 333.6 | 333.4 | 333.1 | 332.5 | 333.0 | 321.4 | 313.5 | 313.4 | 331.6 |
+| qkv_prep | 146.4 | 144.7 | 3.5 | 3.5 | 3.5 | 3.5 | 3.5 | 3.5 | 3.8 | 3.7 | 3.6 | 3.6 | 3.7 | 3.6 | 3.6 | 3.5 | 3.5 | 3.5 | 3.4 | 3.4 | 3.4 | 3.4 |
+| attention | 621.9 | 612.0 | 203.9 | 200.2 | 211.4 | 219.5 | 213.9 | 221.0 | 208.6 | 216.0 | 216.0 | 219.6 | 215.3 | 215.2 | 206.7 | 206.5 | 197.9 | 196.4 | 194.9 | 195.0 | 194.9 | 196.7 |
+| gemm_o | 306.9 | 157.8 | 168.5 | 155.0 | 166.7 | 156.4 | 168.8 | 158.5 | 156.2 | 150.8 | 152.3 | 160.6 | 148.4 | 171.5 | 170.7 | 170.0 | 168.9 | 169.1 | 164.2 | 163.4 | 163.2 | 172.0 |
+| norm | 159.1 | 62.8 | 66.0 | 62.4 | 66.4 | 62.9 | 66.0 | 62.5 | 67.8 | 63.7 | 63.5 | 67.5 | 63.6 | 2.2 | 2.2 | 2.2 | 2.2 | 2.3 | 1.5 | 1.5 | 1.5 | 1.6 |
+| gemm_gate_up | 804.7 | 425.1 | 447.3 | 412.9 | 443.2 | 418.0 | 448.5 | 419.3 | 410.6 | 382.9 | 382.6 | 409.5 | 379.1 | 381.1 | 381.4 | 380.8 | 379.5 | 380.0 | 376.3 | 359.0 | 359.8 | 382.1 |
+| silu_mul | 165.4 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| gemm_down | 311.7 | 238.2 | 242.2 | 221.5 | 242.6 | 225.8 | 243.6 | 227.5 | 251.3 | 240.8 | 241.9 | 263.7 | 244.0 | 233.4 | 237.9 | 236.0 | 236.1 | 235.0 | 216.1 | 215.3 | 215.0 | 227.7 |
+| embed | 1.1 | 1.1 | 1.3 | 1.1 | 1.3 | 1.3 | 1.1 | 1.1 | 1.3 | 1.0 | 1.0 | 1.1 | 1.0 | 1.1 | 1.0 | 1.2 | 1.0 | 1.2 | 0.9 | 0.9 | 0.9 | 1.0 |
+| head | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
 
 Stage names follow the code: `gemm_qkv` is the fused qkv GEMM (plus qk-norm, RoPE and the K/V/Q fragment writes once
 `GemmQkvPrep` is in); `gemm_gate_up` includes SiLU * mul once fused; `gemm_o` and `gemm_down` include the residual add
-once fused; in the baseline the `attention` stage includes the fp32-to-bf16 pass and the K/V gather.
+once fused; in the baseline the `attention` stage includes the fp32-to-bf16 pass and the K/V gather. From the row
+"norms fused into the O and down GEMMs" on, the two per-layer row norms run inside `gemm_o` (post-attention norm) and
+`gemm_down` (next layer's input norm); the `norm` stage is then layer 0's input norm only, and the norm work counts
+under the GEMM path in the per-path table (the GEMM ceiling is unchanged, so its percentage is a little understated).
+`host_prompt` (tokenizing) and `score_wall` (the whole engine call) are profile lines of the runner, not stages of the sum.
 
 ## Commands (exact)
 
@@ -91,6 +115,16 @@ once fused; in the baseline the `attention` stage includes the fp32-to-bf16 pass
 - **direct-A GEMM, opt-in prefix** (`725b7d0`): `QWEN3_RERANKER_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh` (variable removed; sharing is now the default); 3 timed requests 1.492, 1.422, 1.418 s.
 - **canonical tiling, shared prefix on (default)** (`d6b01d4`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.493, 1.423, 1.419 s.
 - **canonical tiling, prefix off** (`d6b01d4`): `QWEN3_RERANKER_NO_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.571, 1.506, 1.502 s.
+- **round 2 start, re-measured (canonical tiling, shared prefix on)** (`d00b7c0`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.479, 1.416, 1.412 s.
+- **norms fused into the O and down GEMMs** (`ad65f29`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.441, 1.368, 1.365 s.
+- **attention: identity work skipped** (`3592e33`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.433, 1.361, 1.359 s.
+- **prompts built on threads** (`f66bdbc`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.421, 1.342, 1.341 s.
+- **attention: V fragments read in full** (`df76058`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.399, 1.330, 1.329 s.
+- **attention: every other K fragment read in full** (`580a1f0`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.409, 1.329, 1.329 s.
+- **micro-batch 49,152 tokens** (`06323a9`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.358, 1.287, 1.286 s.
+- **GEMM raster group by weight size** (`926f3ca`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.333, 1.261, 1.259 s.
+- **residual pitch padded (round 2 final)** (`f79ca8d`): `RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.335, 1.261, 1.260 s.
+- **round 2 final, prefix off** (`f79ca8d`): `QWEN3_RERANKER_NO_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh`; 3 timed requests 1.397, 1.324, 1.324 s.
 
 `<docs>` is a directory of Markdown files (the Gufo `docs/` tree); `<out>` a result prefix. The margin dump of each run
 is the byte-exactness reference of the next build (see QUALITY.md).

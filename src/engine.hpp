@@ -14,7 +14,7 @@
 namespace qrr {
 
 struct EngineOptions {
-  int max_batch_tokens{16384};   // tokens per forward; a longer sequence runs alone
+  int max_batch_tokens{49152};   // tokens per forward; a longer sequence runs alone
   bool last_layer_trim{true};    // exact: last layer's Q/attention/O/FFN only for each pair's last row
   bool profile{false};           // per-stage GPU timing (adds events; sums into Profile())
   bool dump_hidden{false};       // keep the fp32 final hidden row of every pair

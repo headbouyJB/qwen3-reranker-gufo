@@ -287,5 +287,259 @@
    "qkv_prep": 3.64
   },
   "note": "QWEN3_RERANKER_NO_PREFIX=1: every pair recomputes its prefix"
+ },
+ {
+  "label": "round 2 start, re-measured (canonical tiling, shared prefix on)",
+  "commit": "d00b7c0",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.479,
+   1.416,
+   1.412
+  ],
+  "profile_ms": {
+   "attention": 215.33,
+   "embed": 1.02,
+   "gemm_down": 244.04,
+   "gemm_gate_up": 379.13,
+   "gemm_o": 148.39,
+   "gemm_qkv": 334.35,
+   "head": 0.03,
+   "norm": 63.56,
+   "qkv_prep": 3.68
+  },
+  "note": "the published state, measured again on the day of round 2 for a like-for-like start"
+ },
+ {
+  "label": "norms fused into the O and down GEMMs",
+  "commit": "ad65f29",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.441,
+   1.368,
+   1.365
+  ],
+  "profile_ms": {
+   "attention": 215.19,
+   "embed": 1.1,
+   "gemm_down": 233.39,
+   "gemm_gate_up": 381.07,
+   "gemm_o": 171.49,
+   "gemm_qkv": 333.6,
+   "head": 0.03,
+   "norm": 2.25,
+   "qkv_prep": 3.58
+  },
+  "note": "the last tile block of each token tile normalises its finished rows (byte-identical margins)"
+ },
+ {
+  "label": "attention: identity work skipped",
+  "commit": "3592e33",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.433,
+   1.361,
+   1.359
+  ],
+  "profile_ms": {
+   "attention": 206.73,
+   "embed": 1.02,
+   "gemm_down": 237.88,
+   "gemm_gate_up": 381.45,
+   "gemm_o": 170.69,
+   "gemm_qkv": 333.41,
+   "head": 0.03,
+   "norm": 2.2,
+   "qkv_prep": 3.64
+  },
+  "note": "o *= corr skipped when corr == 1, causal-mask selects only in diagonal chunks (byte-identical)"
+ },
+ {
+  "label": "prompts built on threads",
+  "commit": "f66bdbc",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.421,
+   1.342,
+   1.341
+  ],
+  "profile_ms": {
+   "attention": 206.53,
+   "embed": 1.22,
+   "gemm_down": 235.97,
+   "gemm_gate_up": 380.75,
+   "gemm_o": 170.01,
+   "gemm_qkv": 333.07,
+   "head": 0.04,
+   "norm": 2.2,
+   "qkv_prep": 3.5,
+   "host_prompt": 3.86,
+   "score_wall": 1335.85
+  },
+  "note": "host side: tokenizing the 40 documents on up to 8 threads (22 ms to 4 ms)"
+ },
+ {
+  "label": "attention: V fragments read in full",
+  "commit": "df76058",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.399,
+   1.33,
+   1.329
+  ],
+  "profile_ms": {
+   "attention": 197.88,
+   "embed": 1.03,
+   "gemm_down": 236.1,
+   "gemm_gate_up": 379.53,
+   "gemm_o": 168.92,
+   "gemm_qkv": 332.5,
+   "head": 0.04,
+   "norm": 2.21,
+   "qkv_prep": 3.49,
+   "host_prompt": 3.64,
+   "score_wall": 1324.26
+  },
+  "note": "PV step reads each V fragment with two 16 B LDS reads instead of read plus lane exchange"
+ },
+ {
+  "label": "attention: every other K fragment read in full",
+  "commit": "580a1f0",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.409,
+   1.329,
+   1.329
+  ],
+  "profile_ms": {
+   "attention": 196.43,
+   "embed": 1.16,
+   "gemm_down": 234.99,
+   "gemm_gate_up": 380.04,
+   "gemm_o": 169.07,
+   "gemm_qkv": 332.96,
+   "head": 0.04,
+   "norm": 2.28,
+   "qkv_prep": 3.5,
+   "host_prompt": 3.58,
+   "score_wall": 1323.05
+  },
+  "note": "mixed half and full reads of K fragments"
+ },
+ {
+  "label": "micro-batch 49,152 tokens",
+  "commit": "06323a9",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.358,
+   1.287,
+   1.286
+  ],
+  "profile_ms": {
+   "attention": 194.95,
+   "embed": 0.95,
+   "gemm_down": 216.09,
+   "gemm_gate_up": 376.3,
+   "gemm_o": 164.25,
+   "gemm_qkv": 321.39,
+   "head": 0.01,
+   "norm": 1.46,
+   "qkv_prep": 3.41,
+   "host_prompt": 3.83,
+   "score_wall": 1281.23
+  },
+  "note": "default tokens per forward 16,384 to 49,152: this 42,765-token request runs as one forward (larger requests still split)"
+ },
+ {
+  "label": "GEMM raster group by weight size",
+  "commit": "926f3ca",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.333,
+   1.261,
+   1.259
+  ],
+  "profile_ms": {
+   "attention": 195.03,
+   "embed": 0.95,
+   "gemm_down": 215.31,
+   "gemm_gate_up": 358.98,
+   "gemm_o": 163.37,
+   "gemm_qkv": 313.47,
+   "head": 0.01,
+   "norm": 1.46,
+   "qkv_prep": 3.4,
+   "host_prompt": 3.64,
+   "score_wall": 1254.53
+  },
+  "note": "feature-tile group of 32 at k = 1024 (was 8)"
+ },
+ {
+  "label": "residual pitch padded (round 2 final)",
+  "commit": "f79ca8d",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.335,
+   1.261,
+   1.26
+  ],
+  "profile_ms": {
+   "attention": 194.92,
+   "embed": 0.95,
+   "gemm_down": 215.02,
+   "gemm_gate_up": 359.75,
+   "gemm_o": 163.17,
+   "gemm_qkv": 313.44,
+   "head": 0.01,
+   "norm": 1.47,
+   "qkv_prep": 3.42,
+   "host_prompt": 3.94,
+   "score_wall": 1254.7
+  },
+  "note": "fp32 residual rows padded by 128 bytes"
+ },
+ {
+  "label": "round 2 final, prefix off",
+  "commit": "f79ca8d",
+  "command": "QWEN3_RERANKER_NO_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.397,
+   1.324,
+   1.324
+  ],
+  "profile_ms": {
+   "attention": 196.72,
+   "embed": 1.01,
+   "gemm_down": 227.72,
+   "gemm_gate_up": 382.06,
+   "gemm_o": 172.01,
+   "gemm_qkv": 331.59,
+   "head": 0.01,
+   "norm": 1.55,
+   "qkv_prep": 3.43,
+   "host_prompt": 3.76,
+   "score_wall": 1319.1
+  },
+  "note": "QWEN3_RERANKER_NO_PREFIX=1: every pair recomputes its prefix; same margins (md5 750fe577...)"
  }
 ]

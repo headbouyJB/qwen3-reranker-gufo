@@ -41,7 +41,7 @@ __device__ __forceinline__ v16s LoadFragH(const short* p, int hi) {
 }
 // C fragment: element l of lane (sl = lane % 16, hi = lane / 16) is token 2l+hi, feature sl of the 16 x 16 tile.
 struct EpiF32 {
-  static constexpr bool kBlock = false;  // y fp32 [tokens][ldy]
+  static constexpr bool kBlock = false, kPost = false;  // y fp32 [tokens][ldy]
   float* y;
   int ldy;
   template <int TT, int TF>
@@ -69,7 +69,7 @@ struct RowMapGateUp {
 };
 // resid[t][n] += acc (fp32). Bit-identical to y = Gemm(...); resid += y (one fp32 add of the same fp32 sum).
 struct EpiResid {
-  static constexpr bool kBlock = false;
+  static constexpr bool kBlock = false, kPost = false;
   float* resid;
   int ldr;
   template <int TT, int TF>
@@ -91,10 +91,79 @@ __device__ __forceinline__ uint16_t F2BfE(float f) {
   if ((u & 0x7fffffffu) > 0x7f800000u) return (uint16_t)((u >> 16) | 0x40u);
   return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
+
+__device__ __forceinline__ float BfToF(uint16_t b) { return __uint_as_float(static_cast<uint32_t>(b) << 16); }
+// resid += acc as EpiResid, then (kPost) the RMSNorm of the finished rows into a bf16 buffer, done by the last of a token tile's
+// feature-tile blocks to arrive (per-tile arrival counter, reset by the last block). The normalisation is the arithmetic of the
+// separate row-norm kernel (a 256-thread block per row: thread T sums its elements T + 256 i with fma in order i = 0..3, a xor
+// butterfly over each 32-lane wave, then the 8 wave sums added in order), mapped onto one wave per row below.
+struct EpiResidNorm : EpiResid {
+  static constexpr bool kPost = true;
+  int* cnt; const uint16_t* nw; uint16_t* nout; int ldn; float eps;
+  __device__ __forceinline__ void post(int tile, int t_base, int nrows, int nfeat_blocks, int tid, int* flag) const {
+    __threadfence();
+    __syncthreads();
+    if (tid == 0) *flag = (atomicAdd(cnt + tile, 1) == nfeat_blocks - 1);
+    __syncthreads();
+    if (!*flag) return;
+    __threadfence();
+    if (tid == 0) cnt[tile] = 0;
+    // Mapping of the same arithmetic onto one wave per row: thread T = 4q + j (q = 0..63, j = 0..3) owns elements T + 256 i, i = 0..3, i.e. a
+    // float4 at 256 i + 4 q holds the i-th element of the chains 4q..4q+3. A lane takes q = lane (chains of w = 0..3) and q = lane + 32
+    // (w = 4..7). The bits of q % 8 are bits 4..2 of the thread's lane-in-wave L = T % 32 and j are bits 1..0, so the xor butterfly
+    // o = 16, 8, 4 is a lane xor 4, 2, 1 and o = 2, 1 is a register add; every add pairs the same two values as before.
+    const int wave = tid >> 5, lane = tid & 31;
+#pragma unroll 2
+    for (int r = wave; r < nrows; r += 8) {
+      const float* x = resid + (size_t)(t_base + r) * ldr;
+      float4 v[2][4];
+#pragma unroll
+      for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) v[h][i] = *reinterpret_cast<const float4*>(x + 256 * i + 4 * (lane + 32 * h));
+      float sw[2];
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+        float c[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          float a = 0.0F;
+          a = fmaf(v[h][0][j], v[h][0][j], a);
+          a = fmaf(v[h][1][j], v[h][1][j], a);
+          a = fmaf(v[h][2][j], v[h][2][j], a);
+          a = fmaf(v[h][3][j], v[h][3][j], a);
+          c[j] = a;
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { c[j] += __shfl_xor(c[j], 4); c[j] += __shfl_xor(c[j], 2); c[j] += __shfl_xor(c[j], 1); }
+        c[0] += c[2]; c[1] += c[3];  // o = 2: j xor 2
+        sw[h] = c[0] + c[1];         // o = 1: j xor 1
+      }
+      // lane group g (8 lanes) of half h holds s_w, w = 4h + g
+      float t = __shfl(sw[0], 0);
+      t += __shfl(sw[0], 8); t += __shfl(sw[0], 16); t += __shfl(sw[0], 24);
+      t += __shfl(sw[1], 0); t += __shfl(sw[1], 8); t += __shfl(sw[1], 16); t += __shfl(sw[1], 24);
+      const float inv = 1.0F / sqrtf(t * (1.0F / 1024) + eps);
+      uint16_t* o = nout + (size_t)(t_base + r) * ldn;
+#pragma unroll
+      for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const int idx = 256 * i + 4 * (lane + 32 * h);
+          const uint2 wv = *reinterpret_cast<const uint2*>(nw + idx);
+          const uint16_t w4[4] = {(uint16_t)(wv.x & 0xffffu), (uint16_t)(wv.x >> 16), (uint16_t)(wv.y & 0xffffu), (uint16_t)(wv.y >> 16)};
+          uint32_t q[4];
+#pragma unroll
+          for (int j = 0; j < 4; ++j) q[j] = F2BfE((v[h][i][j] * inv) * BfToF(w4[j]));
+          *reinterpret_cast<uint2*>(o + idx) = make_uint2(q[0] | (q[1] << 16), q[2] | (q[3] << 16));
+        }
+    }
+  }
+};
 // out[t][f] = bf16( (g / (1 + expf(-g))) * u ), g/u = gate/up accumulators of intermediate feature f. Use with RowMapGateUp.
 // Same expression as the baseline SiluMul kernel -> bit-identical to Gemm + SiluMul.
 struct EpiSiluMul {
-  static constexpr bool kBlock = false;
+  static constexpr bool kBlock = false, kPost = false;
   uint16_t* out;
   int ldo;
   template <int TT, int TF>
@@ -123,7 +192,7 @@ struct EpiSiluMul {
 // Per (token, head) it runs the extension's NormRope arithmetic in the same lane order (lane owns d = lane + 32 i), so the results are bit-identical
 // to Gemm(fp32) followed by a separate qk-norm + RoPE pass and the f16 packing into the fragment layouts. The tile is staged through LDS 32 tokens at a time.
 struct EpiQkvPrep {
-  static constexpr bool kBlock = true;
+  static constexpr bool kBlock = true, kPost = false;
   const int32_t* pos;  // RoPE position of each row (Q and K rows use the same row index)
   const uint16_t* q_norm; const uint16_t* k_norm; const float* inv_freq; float eps;
   float* q_out; int ldq;  // q_out fp32, or (if q16_out != nullptr) f16(q * 1/sqrt(128)) written to q16_out [row][2048] instead
@@ -218,9 +287,9 @@ __device__ __forceinline__ v16s FragFromReg(uint4 own, int hi) {
   return c.f;
 }
 
-template <class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB, int D, int GRP, bool SKIPIDLE>
+template <class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB, int D, bool SKIPIDLE>
 __launch_bounds__(WF* WT * 32) __global__ void Gemm2Kernel(const short* __restrict__ w, const short* __restrict__ x, int M, int N, int K, int ldw,
-                                                         int ldx, Epi epi, RowMap rmap) {
+                                                         int ldx, Epi epi, RowMap rmap, int grp) {
   constexpr int NT = WF * WT * 32, BM = WF * TF * 16, BN = WT * TT * 16, RF = WF * TF, CPR = KB * 2, KST = 16 * KB;
   constexpr int PW = BM * CPR / NT;
   static_assert((BM * CPR) % NT == 0, "staging must divide evenly");
@@ -229,8 +298,8 @@ __launch_bounds__(WF* WT * 32) __global__ void Gemm2Kernel(const short* __restri
   const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, sl = lane & 15, hi = lane >> 4;
   const int wf = wave / WT, wt = wave % WT;
   const int nTok = (M + BN - 1) / BN, nFeat = N / BM;
-  const int pid = blockIdx.x, gsz0 = GRP * nTok, g = pid / gsz0, ff = g * GRP;
-  const int gsz = min(GRP, nFeat - ff), loc = pid - g * gsz0;
+  const int pid = blockIdx.x, gsz0 = grp * nTok, g = pid / gsz0, ff = g * grp;
+  const int gsz = min(grp, nFeat - ff), loc = pid - g * gsz0;
   const int f_base = (ff + loc % gsz) * BM, t_base = (loc / gsz) * BN;
   const int nst = K / KST;
   const int tok_w = t_base + wt * TT * 16;
@@ -283,22 +352,30 @@ __launch_bounds__(WF* WT * 32) __global__ void Gemm2Kernel(const short* __restri
     epi.block(acc, f_base / 128, t_base, wf, wt, WT, lane, tid, M, reinterpret_cast<float*>(&s_w[0][0][0][0][0]));
   } else {
     epi(acc, tok_w, f_base + wf * TF * 16, lane, M);
+    if constexpr (Epi::kPost) {
+      __shared__ int s_flag;
+      epi.post(t_base / BN, t_base, min(BN, M - t_base), nFeat, tid, &s_flag);
+    }
   }
 }
 
-template <int WF, int WT, int TF, int TT, int KB, int D, int GRP, bool SKIPIDLE, class Epi, class RowMap = RowMapId>
+// Raster group: the feature tiles that run together over all token tiles. A group's weight tiles (group x 128 rows x k x 2 B) should stay
+// resident in the cache while the token tiles stream past, and a larger group reads each token tile (A operand) from memory fewer times:
+// 8 MiB of weights per group (32 feature tiles at k = 1024; the group is cut at the feature count of the GEMM), never fewer than 8.
+// Measured at 40 x 1,070: group 8 1.29 s, 16 1.26 s, 32 1.25 s, 48 1.25 s. The group never changes which products one output sums.
+inline int GemmGroup(int k) { const int g = (8 << 20) / (256 * (k > 0 ? k : 1)); return g < 8 ? 8 : (g > 48 ? 48 : g); }
+template <int WF, int WT, int TF, int TT, int KB, int D, bool SKIPIDLE, class Epi, class RowMap = RowMapId>
 inline void LaunchCfg(const uint16_t* w, const uint16_t* x, int tokens, int n, int k, int ldw, int ldx, Epi epi, hipStream_t st = 0, RowMap rmap = RowMap{}) {
   constexpr int BM = WF * TF * 16, BN = WT * TT * 16;
   if (tokens <= 0) return;
   const int blocks = ((tokens + BN - 1) / BN) * (n / BM);
-  Gemm2Kernel<Epi, RowMap, WF, WT, TF, TT, KB, D, GRP, SKIPIDLE><<<blocks, WF * WT * 32, 0, st>>>(reinterpret_cast<const short*>(w), reinterpret_cast<const short*>(x), tokens, n, k, ldw, ldx, epi, rmap);
+  Gemm2Kernel<Epi, RowMap, WF, WT, TF, TT, KB, D, SKIPIDLE><<<blocks, WF * WT * 32, 0, st>>>(reinterpret_cast<const short*>(w), reinterpret_cast<const short*>(x), tokens, n, k, ldw, ldx, epi, rmap, GemmGroup(k));
 }
 // Default config (all epilogues, all shapes, all M): 128 features x 256 tokens, 2 x 4 waves, 64 x 64 wave tile (16 accumulators), K stage 64,
 // A direct from global (prefetch depth D), weights through a 32 KB LDS double buffer. Requirements: n % 128 == 0, k % 32 == 0 (k % 64 == 0 takes
 // the K-stage-64 path, otherwise a 128 x 128 / K-stage-32 fallback), ldw / ldx multiples of 8 elements.
 // The prefetch depth is picked per (k, tokens) on the host; it never changes a bit of the output (invariance tests).
-constexpr int kDefGrp = 8;
-template <class Epi> constexpr int DepthMid() { return Epi::kBlock ? 3 : 2; }  // D = 2 with the qkv block epilogue spills 3 VGPRs; D = 3 is slower for the O/down residual epilogues
+template <class Epi> constexpr int DepthMid() { return (Epi::kBlock || Epi::kPost) ? 3 : 2; }  // D = 2 with the qkv block epilogue spills 3 VGPRs; D = 3 is slower for the O/down residual epilogues
 }  // namespace gemm_detail
 
 template <class Epi, class RowMap = gemm_detail::RowMapId>
@@ -307,14 +384,20 @@ inline void GemmEpi(const uint16_t* w, const uint16_t* x, int tokens, int n, int
   constexpr int kDmid = DepthMid<Epi>();
   const bool small = tokens < 1024;  // few token tiles: let waves whose tokens are all >= M skip their loads and WMMAs
   if (k % 64 == 0) {
-    if (small) LaunchCfg<2, 4, 4, 4, 4, 3, kDefGrp, true>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
-    else LaunchCfg<2, 4, 4, 4, 4, kDmid, kDefGrp, false>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
-  } else {
-    LaunchCfg<2, 4, 4, 2, 2, 1, kDefGrp, true>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
+    if (small) LaunchCfg<2, 4, 4, 4, 4, 3, true>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
+    else LaunchCfg<2, 4, 4, 4, 4, kDmid, false>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
+  } else if constexpr (!Epi::kPost) {
+    LaunchCfg<2, 4, 4, 2, 2, 1, true>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
   }
 }
 inline void GemmResid(const uint16_t* w, const uint16_t* x, float* resid, int tokens, int n, int k, int ldw, int ldx, int ldr, hipStream_t st = 0) {
   GemmEpi(w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiResid{resid, ldr}, st);
+}
+// GemmResid, then nout[t][:] = bf16 RMSNorm(resid[t]) * nw for every row (n = 1024, k % 64 == 0): bit-identical to GemmResid
+// followed by the row-norm kernel. cnt: one int per 256-token tile, zero on entry (it is left zero).
+inline void GemmResidNorm(const uint16_t* w, const uint16_t* x, float* resid, int tokens, int n, int k, int ldw, int ldx, int ldr,
+                          int* cnt, const uint16_t* nw, uint16_t* nout, int ldn, float eps, hipStream_t st = 0) {
+  GemmEpi(w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiResidNorm{{resid, ldr}, cnt, nw, nout, ldn, eps}, st);
 }
 inline void GemmGateUpSilu(const uint16_t* w, const uint16_t* x, uint16_t* out, int tokens, int inter, int k, int ldw, int ldx, int ldo, hipStream_t st = 0) {
   GemmEpi(w, x, tokens, 2 * inter, k, ldw, ldx, gemm_detail::EpiSiluMul{out, ldo}, st, gemm_detail::RowMapGateUp{inter});

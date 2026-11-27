@@ -58,12 +58,14 @@ L.append("Reference points (not re-measured here; sources: `docs/dev/llama_cpp_r
          "Its quality is in `docs/QUALITY.md`.\n")
 L.append("## Per-path time and % of ceiling\n")
 L.append("Ceilings: GEMM 0.754 s, attention 0.105 s, elementwise (norms, rope, silu, gathers) about 0.05 s.\n")
-L.append("| Build | GEMM s (% of ceiling) | Attention s (%) | Elementwise s (%) | Sum of stages s | Request s |")
-L.append("|---|---|---|---|---|---|")
+L.append("| Build | GEMM s (% of ceiling) | Attention s (%) | Elementwise s (%) | GEMM + elementwise s (% of 0.804) | Sum of stages s | Request s |")
+L.append("|---|---|---|---|---|---|---|")
 for d in R:
     t, g, a, e = row(d)
+    fused = d["profile_ms"].get("norm", 0) < 20  # the per-layer row norms run inside the O and down GEMMs
+    ecell = "in GEMM" if fused else f"{e:.3f} ({100 * CEIL['elem'] / e:.0f}%)"
     L.append(f"| {d['label']} | {g:.3f} ({100 * CEIL['gemm'] / g:.0f}%) | {a:.3f} ({100 * CEIL['attn'] / a:.0f}%) | "
-             f"{e:.3f} ({100 * CEIL['elem'] / e:.0f}%) | {g + a + e:.3f} | {t:.2f} |")
+             f"{ecell} | {g + e:.3f} ({100 * (CEIL['gemm'] + CEIL['elem']) / (g + e):.0f}%) | {g + a + e:.3f} | {t:.2f} |")
 L.append("")
 L.append("## Per-stage profile (ms per request)\n")
 stages = ["gemm_qkv", "qkv_prep", "attention", "gemm_o", "norm", "gemm_gate_up", "silu_mul", "gemm_down", "embed", "head"]
@@ -74,7 +76,11 @@ for s in stages:
 L.append("")
 L.append("Stage names follow the code: `gemm_qkv` is the fused qkv GEMM (plus qk-norm, RoPE and the K/V/Q fragment writes once\n"
          "`GemmQkvPrep` is in); `gemm_gate_up` includes SiLU * mul once fused; `gemm_o` and `gemm_down` include the residual add\n"
-         "once fused; in the baseline the `attention` stage includes the fp32-to-bf16 pass and the K/V gather.\n")
+         "once fused; in the baseline the `attention` stage includes the fp32-to-bf16 pass and the K/V gather. From the row\n"
+         "\"norms fused into the O and down GEMMs\" on, the two per-layer row norms run inside `gemm_o` (post-attention norm) and\n"
+         "`gemm_down` (next layer's input norm); the `norm` stage is then layer 0's input norm only, and the norm work counts\n"
+         "under the GEMM path in the per-path table (the GEMM ceiling is unchanged, so its percentage is a little understated).\n"
+         "`host_prompt` (tokenizing) and `score_wall` (the whole engine call) are profile lines of the runner, not stages of the sum.\n")
 L.append("## Commands (exact)\n")
 for d in R:
     L.append(f"- **{d['label']}** (`{d['commit']}`): `{d['command']}`{removed(d, '')}; 3 timed requests {', '.join(f'{x:.3f}' for x in d['seconds_per_rep'])} s.")

@@ -94,7 +94,7 @@ struct Engine::Impl {
   std::int32_t kYes{9693}, kNo{2152};
 
   // activations
-  DevBuf<std::int32_t> d_ids, d_pos, d_last, d_tilepos;
+  DevBuf<std::int32_t> d_ncnt, d_ids, d_pos, d_last, d_tilepos;
   DevBuf<float> resid, wide, obuf;
   // Attention plan tables: the full plan (every layer but a trimmed last one) and the trimmed last layer's plan.
   DevBuf<std::uint32_t> d_tiles, d_tiles2;
@@ -289,12 +289,13 @@ void Engine::Impl::Capacity(int T, int P, const k::AttnPlan& full, const k::Attn
     device_bytes += (buf.n - before) * sizeof(*buf.p);
   };
   const std::size_t nkt = std::max(full.nkt, trim.nkt), ntiles = std::max(full.ntiles, trim.ntiles);
+  grow(d_ncnt, t / 256 + 2);
   grow(d_ids, t);
   grow(d_pos, t);
   grow(d_last, p);
   grow(d_tilepos, p);
-  grow(resid, t * 1024);
-  grow(wide, t * 4096);
+  grow(resid, t * k::kLdR);
+  grow(wide, t * 2048);
   grow(obuf, t * 1024);
   grow(d_zeros, p + 1);
   grow(d_qrs2, trim.q_row_slot.size());
@@ -402,6 +403,7 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
   up(d_tiles2, trim.tiles);
   up(d_qrs2, trim.q_row_slot);
   QRR_HIP(hipMemsetAsync(d_zeros.p, 0, static_cast<std::size_t>(P + 1) * 4, stream));
+  QRR_HIP(hipMemsetAsync(d_ncnt.p, 0, static_cast<std::size_t>(T / 256 + 2) * 4, stream));
   up(d_rso2, trim.row_slot_off);
   up(d_rs2, trim.row_slots);
   up(d_ids, ids);
@@ -417,6 +419,7 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
   Mark("start");
   k::EmbedGather(resid.p, embed.p, d_ids.p, T, stream);
   Mark("embed");
+  bool in_norm_done = false;  // the previous layer's down GEMM already wrote this layer's input norm
   const float* delta = nullptr;  // pending residual add: only the trimmed last layer (per pair)
   for (int l = 0; l < cfg.layers; ++l) {
     if (cancelled) {
@@ -428,7 +431,8 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
     }
     LayerW& w = layers[static_cast<std::size_t>(l)];
     const bool is_trim = opts.last_layer_trim && l == cfg.layers - 1;
-    k::AddNorm(resid.p, nullptr, nullptr, w.in_norm.p, xn.p, kLdH, T, cfg.eps, stream);
+    if (!in_norm_done) k::AddNorm(resid.p, nullptr, nullptr, w.in_norm.p, xn.p, kLdH, T, cfg.eps, stream);
+    in_norm_done = false;
     Mark("norm");
     if (!is_trim) {
       k::GemmQkvPrep(w.wqkv.p, xn.p, T, kLdH, kLdH, d_pos.p, w.q_norm.p, w.k_norm.p, inv_freq.p, cfg.eps, d_rso.p,
@@ -436,13 +440,18 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
       Mark("gemm_qkv");
       k::AttentionPacked(nullptr, qf.p, kf.p, vf.p, ctx.p, d_tiles.p, full.ntiles, full.nkt, kLdQ, stream);
       Mark("attention");
-      k::GemmResid(w.wo.p, ctx.p, resid.p, T, 1024, 2048, kLdQ, kLdQ, 1024, stream);  // resid += O projection
+      // resid += O projection, then the post-attention norm of the finished rows into xn
+      k::GemmResidNorm(w.wo.p, ctx.p, resid.p, T, 1024, 2048, kLdQ, kLdQ, k::kLdR, d_ncnt.p, w.post_norm.p, xn.p, kLdH, cfg.eps, stream);
       Mark("gemm_o");
-      k::AddNorm(resid.p, nullptr, nullptr, w.post_norm.p, xn.p, kLdH, T, cfg.eps, stream);
-      Mark("norm");
       k::GemmGateUpSilu(w.wgu.p, xn.p, hbuf.p, T, 3072, 1024, kLdH, kLdH, kLdI, stream);  // silu(gate) * up, bf16
       Mark("gemm_gate_up");
-      k::GemmResid(w.wdown.p, hbuf.p, resid.p, T, 1024, 3072, kLdI, kLdI, 1024, stream);  // resid += down projection
+      if (l + 1 < cfg.layers) {  // resid += down projection, then the next layer's input norm into xn
+        k::GemmResidNorm(w.wdown.p, hbuf.p, resid.p, T, 1024, 3072, kLdI, kLdI, k::kLdR, d_ncnt.p,
+                         layers[static_cast<std::size_t>(l) + 1].in_norm.p, xn.p, kLdH, cfg.eps, stream);
+        in_norm_done = true;
+      } else {
+        k::GemmResid(w.wdown.p, hbuf.p, resid.p, T, 1024, 3072, kLdI, kLdI, k::kLdR, stream);  // resid += down projection
+      }
       Mark("gemm_down");
     } else {
       // Last layer: K and V for every token, everything else for each pair last row only.

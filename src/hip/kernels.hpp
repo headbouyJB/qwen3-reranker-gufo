@@ -15,6 +15,8 @@ constexpr int kHeadDim = 128;
 constexpr int kInter = 3072;
 constexpr int kQWidth = kHeads * kHeadDim;      // 2048
 constexpr int kKvWidth = kKvHeads * kHeadDim;   // 1024
+// Row pitch of the fp32 residual stream (floats). A pitch that is a multiple of 4 KB aliases in the memory system (like the GEMM operands).
+constexpr int kLdR = kHidden + 32;
 
 // y[tok][n] = sum_k x[tok][k] * w[n][k], fp32 accumulate, bf16 inputs (raw uint16 bits), fp32 output (row pitch ldy).
 // Batch-invariant: strictly increasing 16-wide WMMA steps over k, no split-K, one tile configuration for every `tokens`.
@@ -26,6 +28,12 @@ void Gemm(const std::uint16_t* w, const std::uint16_t* x, float* y, int tokens, 
 // resid[t][:] += x w^T, bit-identical to Gemm followed by an fp32 add of the result into resid (O and down projections).
 void GemmResid(const std::uint16_t* w, const std::uint16_t* x, float* resid, int tokens, int n, int k, int ldw,
                int ldx, int ldr, hipStream_t stream);
+
+// GemmResid followed by the row norm: xn_out[t] = bf16(rmsnorm(resid[t]) * norm_w) for every row; bit-identical to GemmResid then
+// AddNorm(delta = nullptr). n = 1024, k % 64 == 0. counters: ceil(tokens / 256) ints, zero on entry, left zero.
+void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid, int tokens, int n, int k, int ldw,
+                   int ldx, int ldr, int* counters, const std::uint16_t* norm_w, std::uint16_t* xn_out, int ldn,
+                   float eps, hipStream_t stream);
 
 // out[t][f] = bf16(silu(gate) * up) with w = [gate (inter rows); up (inter rows)]; bit-identical to Gemm + a separate
 // SiLU * mul kernel. out has row pitch ldo.

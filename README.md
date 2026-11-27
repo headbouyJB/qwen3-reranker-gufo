@@ -73,14 +73,16 @@ pre-publication development builds; they are not in this repository's history.
 | final direct-A GEMM (`725b7d0`; byte-identical margins), no prefix sharing | 1.48 s | 28.9k |
 | canonical tiling, shared prefix on (default, `d6b01d4`; byte-identical margins) | 1.42 s | 30.1k |
 | same with `QWEN3_RERANKER_NO_PREFIX=1` | 1.50 s | 28.4k |
+| round 2, bit-identical speed-ups only (norms fused into the O and down GEMMs, attention LDS/VALU balance, one 49,152-token forward, GEMM raster group, padded residual pitch, threaded tokenizing; `f79ca8d`; byte-identical margins, same served dump) | 1.26 s | 33.9k |
 
 For comparison, llama.cpp (Vulkan, Q8_0) on the same hardware needs 3.64 s for this request (3.97 s in the re-measurement
 of the day before; [docs/dev/llama_cpp_reference.md](docs/dev/llama_cpp_reference.md)). The default build is 2.6x faster
 and uses exact BF16 weights.
 
 Share of the per-path ceiling (GEMM 0.754 s at 50 TFLOPS, attention 0.105 s, elementwise about 0.05 s; best achievable
-about 0.83 s), default build: GEMM 68%, attention 49%, elementwise 73%, whole request 58%
-(without prefix sharing: 64%, 48%, 69%, 55%). The target was 80% per path, 1.05 to 1.1 s;
+about 0.83 s), default build at `f79ca8d`: GEMM 72% (the two per-layer row norms now run inside the O and down GEMMs, so
+GEMM and elementwise together are 76% of 0.804 s), attention 54%, whole request 66% (it was 68%, 49%, 73%, 58% before
+round 2; the same machine and payload measured 1.41 s at the start of the round). The target was 80% per path, 1.05 to 1.1 s;
 the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) and [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Limitations

@@ -1,5 +1,7 @@
 #include "runner.hpp"
 
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -47,11 +49,25 @@ class Runner final : public gufo::ext::RerankRunner {
       if (error) *error = "no documents";
       return RerankStatus::kInvalidInput;
     }
+    const auto t_begin = std::chrono::steady_clock::now();
     std::vector<std::vector<std::int32_t>> seqs;
     seqs.reserve(documents.size());
     out->token_counts.clear();
+    // Tokenizing is stateless (const Build/Encode), so the documents are built on a few threads; the results are examined in order.
+    std::vector<BuiltPrompt> built(documents.size());
+    {
+      const std::size_t nth = std::min<std::size_t>({documents.size(), 8, std::max(1U, std::thread::hardware_concurrency())});
+      std::atomic<std::size_t> next{0};
+      auto work = [&]() {
+        for (std::size_t i = next.fetch_add(1); i < documents.size(); i = next.fetch_add(1)) built[i] = prompt_->Build(query, request.instruction, documents[i]);
+      };
+      std::vector<std::thread> pool;
+      for (std::size_t t = 1; t < nth; ++t) pool.emplace_back(work);
+      work();
+      for (auto& t : pool) t.join();
+    }
     for (std::size_t i = 0; i < documents.size(); ++i) {
-      BuiltPrompt p = prompt_->Build(query, request.instruction, documents[i]);
+      BuiltPrompt& p = built[i];
       if (p.truncated && !request.truncate && !truncate_by_default_) {  // the contract: truncate{false} -> kInputTooLong
         out->failed_index = i;
         if (error) {
@@ -83,12 +99,16 @@ class Runner final : public gufo::ext::RerankRunner {
     std::vector<PairScore> res;
     std::string err;
     Status st;
+    const auto t_scored = std::chrono::steady_clock::now();
     {
       std::lock_guard<std::mutex> lock(device_mutex_);  // one request on the device at a time
       engine_->ResetProfile();
       st = engine_->Score(seqs, is_cancelled, &res, &err, shared);
       if (profile_ && st == Status::kOk) {
         for (const auto& kv : engine_->Profile()) std::fprintf(stderr, "[qwen3-reranker] %-14s %9.2f ms\n", kv.first.c_str(), kv.second);
+        const auto t_done = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "[qwen3-reranker] %-14s %9.2f ms\n", "host_prompt", std::chrono::duration<double, std::milli>(t_scored - t_begin).count());
+        std::fprintf(stderr, "[qwen3-reranker] %-14s %9.2f ms\n", "score_wall", std::chrono::duration<double, std::milli>(t_done - t_scored).count());
       }
     }
     switch (st) {

@@ -93,6 +93,56 @@ full prefill; with the packed WMMA attention of `b5761a2` it was not, and the fi
   tiling; sharing is then refused), `QWEN3_RERANKER_NO_PREFIX=1`.
 - The first, abandoned decision (prefix off, drift tolerance in the test) is in the history of `b5761a2`.
 
+## Round 2: bit-identical speed-ups (taken; every row is byte-identical to the previous build)
+
+The rule of the round: no change in any output bit. Gate for every step: `tools/gate.sh <tag>` byte-compared (`tools/bytecmp.py`) with the
+published state on the three golden sets (0 of 447 margins differ), the served margin dump md5 `750fe577627a865c76c2b6a91ae6a3a6`, the engine
+test in full and default configurations (every guarantee, including prefix reuse == per-pair prefill), and the 20-set CLI prefix scan at the end.
+Raw numbers per step: `docs/BENCHMARKS.md`; commands: `docs/dev/round2.md`. The machine drifts by about 0.01 s between sessions, so the start of the round
+was measured again (1.41 s) and the steps below are read against it.
+
+| Step | Served request | What |
+|---|---|---|
+| start (re-measured) | 1.41 s | canonical tiling, shared prefix on |
+| row norms fused into the O and down GEMMs | 1.37 s | 2 of 3 separate kernels per layer gone: `norm` 63 ms to 2 ms, `gemm_o` +20 ms, `gemm_down` unchanged |
+| attention: o *= corr skipped when corr == 1, mask selects only where needed | 1.36 s | attention 215 to 207 ms |
+| threaded tokenizing | 1.34 s | host side 22 ms to 4 ms |
+| attention: V fragments read in full | 1.33 s | 207 to 198 ms |
+| attention: every other K fragment read in full | 1.33 s | 198 to 196 ms |
+| micro-batch 49,152 tokens (was 16,384) | 1.29 s | this 42,765-token payload runs as one forward (larger requests still split) |
+| GEMM raster group by weight size (32, was 8) | 1.26 s | GEMM 1.078 to 1.051 s |
+| residual pitch +128 bytes | 1.26 s | -2 ms on the O/down epilogues |
+
+Why each is exact. The fused norm runs the same fp32 operations in the same order on the same values (checked by the byte gate and the engine tests); `o *= corr` with corr == 1 is the identity (and lanes without a query are never stored); the mask only selects -inf for keys
+that the diagonal chunk or a partial tile can reach; LDS read forms (one 16 B read plus lane exchange against two 16 B reads) deliver the same 32 bytes;
+batch budget, raster group and pitch change scheduling and layout, not products or their order.
+
+Measured and not taken, or measured and neutral (each with its number; command: `docs/dev/round2.md`):
+
+- **Fence cost in the fused norm.** Without the `__threadfence` (timing only, wrong ordering) the O GEMM was unchanged: the cost of the fused path is the
+  kernel's code generation (VGPRs 228 to 256), not the synchronisation. `noinline` on the norm routine spilled (O GEMM 196 ms against 170 ms);
+  prefetch depth 3 for the fused kernels was better than 2 (172 / 231 ms against 176 / 241 ms for O / down); unrolling the row loop did nothing.
+  With no norm work at all (counter and fence only) O and down were 166 / 226 ms (plain residual GEMMs: 151 / 236 ms), so the norm itself costs about
+  10 / 15 ms and the counter path's code generation about +15 ms in O and -10 ms in down (the GEMM's code generation is chaotic: near-identical sources differ by 10%).
+- **Diagonal VALU step.** Removing it entirely (timing only) saves 16.5 ms of the 215 ms of attention, so that is the most a better version could give.
+  Running the eight accumulator chains of a tile together (8 independent fma chains instead of 4): no change (195.9 against 196.4 ms). Skipping the
+  keys after the query inside the group is not exact: `fma(0, v, -0)` is +0, and a -0 accumulator is reachable after `o *= corr` with corr == 0.
+- **K and V fragments from LDS.** Half read plus lane exchange costs 4 permutes and 8 selects per fragment; reading both halves costs a second LDS read.
+  Attention ms: all K and V half-read 211.6; both full 216.3; V full 206.1 to 197.9; with V full, K full for one q head 204.7, for the first four chunks
+  202.8, for every other chunk 196.0 (taken).
+- **Masked-key selects and `anyd` hoists.** Forcing `masked` false (timing only, wrong bits) saved 7 ms; the scalar branch around them took 211.6 to 206.1 ms
+  (the corr skip had taken 215.2 to 211.6). Hoisting the diagonal bookkeeping under `anyd`: no change.
+- **qkv epilogue.** Ablations that delete K/V stores also delete the K arithmetic through dead-code elimination, so the 32 ms they save (333 to 302 ms)
+  is not the store cost. A transposing V store (16 lanes = 16 tokens of one d, one 32 B segment per half-wave; bit-identical) was slower: 342 ms
+  against 333 ms with the slot-table lookups in the epilogue and 351 ms with a dense row-to-slot table; interleaving two rows' qk-norm + RoPE chains:
+  341 ms. The epilogue is about 20 microseconds per block of latency-bound work (the excess over the lab mainloop time divided by the blocks per CU), not store throughput.
+- **Micro-batch tokens** (served, whole request): 16,384 1.326 s, 22,000 1.300 s, 24,000 1.299 s, 32,768 1.295 s, 45,000 1.281 s; all the same margins.
+- **GEMM raster group** (feature tiles per group): 4 1.379 s, 8 1.29 s, 16 1.259 s, 24 1.257 s, 32 1.253 s, 48 1.251 s. The weight panel of a group (group x 128 rows x k)
+  should fit the cache, so the group is chosen from k (8 MiB), not fixed at 48; larger models with k = 4096 get 16.
+- **Prefetch depth 3 for every epilogue:** no change (gate_up 354 against 355 ms). **Residual pitch +256 bytes** instead of +128: no better.
+- **Not tried:** a persistent kernel or stream-K (changes the summation order), two blocks per CU, which would hide the epilogue but needs 128 VGPRs or fewer
+  (the 8-accumulator tiles of the GEMM lab use 190).
+
 ## Not taken (each with its reason)
 
 - **f16 GEMM inputs.** About 4x to 5x lower drift in the CPU emulation but it rounds 75,227 projection weights to f16, so it
@@ -108,9 +158,9 @@ full prefill; with the packed WMMA attention of `b5761a2` it was not, and the fi
 
 ## Open
 
-- Targets are not reached: GEMM 64%, attention 50% and elementwise 69% of their ceilings in the default build (80% was the goal), whole request 56% of the best
-  achievable (with sharing, now the default: 68% / 49% / 73%, whole 58%). The bounds named so far: GEMM mainloop LDS fragment-read bandwidth, one barrier per 16 WMMAs and the 256-VGPR
-  cap on the wave tile; attention the 239-VGPR register file plus one barrier per 32-key chunk, and the Q-tile prologue.
-- The diagonal VALU step is plain fp32 FMA over 16 keys per query; a fragment-level version could halve its LDS reads.
-- AddNorm (2 per layer) is not fused into the GEMMs; about 70 ms of the request.
+- Targets are not reached after round 2: GEMM 72% (with the fused norms; GEMM + elementwise 76% of 0.804 s), attention 54% of their ceilings (80% was the goal), whole
+  request 66% of the best achievable (1.26 s). The bounds named so far: GEMM mainloop LDS fragment-read bandwidth, one barrier per 16 WMMAs and the 256-VGPR
+  cap on the wave tile, plus an epilogue of about 20 microseconds per block that one block per CU cannot hide (qkv 311 ms against a 250 ms mainloop, O 161 against 129, down 213 against 203);
+  attention the 243-VGPR register file (4 waves per SIMD), the LDS read bandwidth and the VALU cost of the lane exchange, the diagonal VALU step (16 ms)
+  and one barrier per 32-key chunk.
 - 4B and 8B shapes.

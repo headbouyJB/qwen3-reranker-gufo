@@ -49,7 +49,7 @@ __global__ __launch_bounds__(256) void EmbedGatherK(float* resid, const std::uin
                                                     const std::int32_t* ids) {
   const std::size_t t = blockIdx.x;
   const std::uint16_t* src = embed + static_cast<std::size_t>(ids[t]) * kHidden;
-  for (int i = threadIdx.x; i < kHidden; i += 256) resid[t * kHidden + i] = Bf2F(src[i]);
+  for (int i = threadIdx.x; i < kHidden; i += 256) resid[t * kLdR + i] = Bf2F(src[i]);
 }
 
 __global__ __launch_bounds__(256) void AddNormK(float* resid, const std::int32_t* rows_map,
@@ -58,7 +58,7 @@ __global__ __launch_bounds__(256) void AddNormK(float* resid, const std::int32_t
   __shared__ float sh[8];
   const std::size_t r = blockIdx.x;
   const std::size_t row = rows_map ? static_cast<std::size_t>(rows_map[r]) : r;
-  float* x = resid + row * kHidden;
+  float* x = resid + row * kLdR;
   float v[4];
   float s = 0.0F;
 #pragma unroll
@@ -96,7 +96,7 @@ __global__ __launch_bounds__(256) void HeadK(float* resid, const std::int32_t* r
                                              float* margin, float* hidden_out, float eps) {
   __shared__ float sh[8];
   const std::size_t p = blockIdx.x;
-  float* x = resid + static_cast<std::size_t>(rows_map[p]) * kHidden;
+  float* x = resid + static_cast<std::size_t>(rows_map[p]) * kLdR;
   float v[4];
   float s = 0.0F;
 #pragma unroll
@@ -145,6 +145,12 @@ void Gemm(const std::uint16_t* w, const std::uint16_t* x, float* y, int tokens, 
 void GemmResid(const std::uint16_t* w, const std::uint16_t* x, float* resid, int tokens, int n, int k, int ldw,
                int ldx, int ldr, hipStream_t stream) {
   rr::GemmResid(w, x, resid, tokens, n, k, ldw, ldx, ldr, stream);
+}
+
+void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid, int tokens, int n, int k, int ldw,
+                   int ldx, int ldr, int* counters, const std::uint16_t* norm_w, std::uint16_t* xn_out, int ldn,
+                   float eps, hipStream_t stream) {
+  rr::GemmResidNorm(w, x, resid, tokens, n, k, ldw, ldx, ldr, counters, norm_w, xn_out, ldn, eps, stream);
 }
 
 void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x, std::uint16_t* out, int tokens, int inter, int k,

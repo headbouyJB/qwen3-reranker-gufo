@@ -113,17 +113,22 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(const float* __restrict_
 #pragma unroll
       for (int h = 0; h < 2; ++h)
 #pragma unroll
-        for (int c = 0; c < 8; ++c) s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(LoadFH(&sk[cur][(h * 8 + c) * 256 + sl * 16], hi), qf[c], s[h]);
+        for (int c = 0; c < 8; ++c) s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(((c & 1) == 0) ? LoadF(&sk[cur][(h * 8 + c) * 256 + sl * 16]) : LoadFH(&sk[cur][(h * 8 + c) * 256 + sl * 16], hi), qf[c], s[h]);
       float tot[16], nmx = mx;
-      const bool masked = (uint32_t)(j * 32 + 31) > t.pos0 || t.q_count < 16;
+      // wave-uniform (scalar) condition: only the chunks that reach the tile's diagonal, or a partial tile, need the mask
+      const bool masked = (uint32_t)(j * 32 + 31) > __builtin_amdgcn_readfirstlane(t.pos0) || __builtin_amdgcn_readfirstlane(t.q_count) < 16;
 #pragma unroll
       for (int h = 0; h < 2; ++h)
 #pragma unroll
-        for (int l = 0; l < 8; ++l) {
-          float v = s[h][l] * kLog2e;
-          if (masked) { const int kpos = j * 32 + h * 16 + 2 * l + hi; if (kpos > qpos || !qvalid) v = -INFINITY; }
-          tot[h * 8 + l] = v; nmx = fmaxf(nmx, v);
-        }
+        for (int l = 0; l < 8; ++l) tot[h * 8 + l] = s[h][l] * kLog2e;
+      if (masked) {
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+#pragma unroll
+          for (int l = 0; l < 8; ++l) { const int kpos = j * 32 + h * 16 + 2 * l + hi; if (kpos > qpos || !qvalid) tot[h * 8 + l] = -INFINITY; }
+      }
+#pragma unroll
+      for (int i = 0; i < 16; ++i) nmx = fmaxf(nmx, tot[i]);
       nmx = fmaxf(nmx, Swap16(nmx));
       const float shifted = nmx == -INFINITY ? 0.f : nmx;
       const float corr = __builtin_amdgcn_exp2f(mx - shifted);
@@ -157,12 +162,17 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(const float* __restrict_
       }
       sub += Swap16(sub);
       sum = sum * corr + sub; mx = nmx;
+      // o *= corr is the identity when corr is exactly 1 (the row maximum did not move); lanes without a query are never stored.
+      if (!__all(corr == 1.0f || !qvalid)) {
+#pragma unroll
+        for (int dt = 0; dt < 8; ++dt)
+#pragma unroll
+          for (int e = 0; e < 8; ++e) o[dt][e] *= corr;
+      }
 #pragma unroll
       for (int dt = 0; dt < 8; ++dt) {
 #pragma unroll
-        for (int e = 0; e < 8; ++e) o[dt][e] *= corr;
-#pragma unroll
-        for (int h = 0; h < 2; ++h) o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(LoadFH(&sv[cur][(dt * 2 + h) * 256 + sl * 16], hi), pf[h], o[dt]);
+        for (int h = 0; h < 2; ++h) o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(LoadF(&sv[cur][(dt * 2 + h) * 256 + sl * 16]), pf[h], o[dt]);
         if (anyd) {  // diagonal group on the VALU: O[d] += sum_kk P[kk] * V[kk][d] in fixed kk order (pd is zero for lanes without one)
           const int hd = (qpos >> 4) & 1;
 #pragma unroll
