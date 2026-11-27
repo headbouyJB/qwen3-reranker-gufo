@@ -1,0 +1,25 @@
+{
+  "profiles": {
+    "qwen3-reranker-0.6b/default": {
+      "model": "qwen3-reranker-0.6b",
+      "mode": "off"
+    }
+  },
+  "rules": [
+    {
+      "id": "reranker-runtime",
+      "paths": [
+        "src/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "qwen3-reranker-0.6b/default"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+# produced at commit 725b7d0 (build machine, gfx1151, ROCm 7.14)
+PASS  reranker checkpoint is claimed
+PASS  reranker artifacts resolve
+PASS  a plain Qwen3 language model (no reranker template) is not claimed
+PASS  missing model.safetensors is not claimed
+PASS  other architectures are not claimed
+PASS  a missing directory is not claimed
+PASS  a larger Qwen3 reranker is probed as a reranker
+PASS  but resolve reports the unsupported shape
+PASS  resolve reports a missing tokenizer.json
+RESULT probe_test PASS
+RESULT prompt_test PASS sets=3 pairs=447 truncated=2 nfd705=1 prefix_ok=447
+[g120] 120 pairs: |dmargin| mean 0.0167 p99 0.0638 max 0.0675 (q02-d7, 83 tok), long(>=1000 tok) max 0.0038
+PASS  g120: every pair within 0.15 of the fp32 margin
+PASS  g120: mean |dmargin| <= 0.030
+PASS  g120: p99 |dmargin| <= 0.10
+PASS  g120: long pairs (>= 1,000 tokens) within 0.10
+[g120] 12 queries: gap-rule violations 0, top-1 mismatches 0, top-5/10 set mismatches 0
+PASS  g120: pairs more than 0.15 apart in fp32 keep their order
+PASS  g120: top-1 matches (except fp32 ties within 0.15)
+PASS  g120: top-5 and top-10 sets match (except docs within 0.15 of the cutoff)
+N/A   g120: Kendall tau >= 0.98 on every 40-doc query (no query of this set has 40 documents)
+PASS  g120: prefix reuse == full prefill (12 query sets, shared prefix >= 72 tokens)
+[g40] 320 pairs: |dmargin| mean 0.0184 p99 0.0569 max 0.0999 (t03-d39, 500 tok), long(>=1000 tok) max 0.0000
+PASS  g40: every pair within 0.15 of the fp32 margin
+PASS  g40: mean |dmargin| <= 0.030
+PASS  g40: p99 |dmargin| <= 0.10
+N/A   g40: long pairs (>= 1,000 tokens) within 0.10 (no pair of this set has 1,000 tokens)
+[g40] 8 queries: gap-rule violations 0, top-1 mismatches 0, top-5/10 set mismatches 0, Kendall tau (40-doc queries) mean 0.9949 min 0.9897
+PASS  g40: pairs more than 0.15 apart in fp32 keep their order
+PASS  g40: top-1 matches (except fp32 ties within 0.15)
+PASS  g40: top-5 and top-10 sets match (except docs within 0.15 of the cutoff)
+PASS  g40: Kendall tau >= 0.98 on every 40-doc query (8 queries)
+PASS  g40: prefix reuse == full prefill (8 query sets, shared prefix >= 75 tokens)
+[long] 7 pairs: |dmargin| mean 0.0111 p99 0.0261 max 0.0261 (q10-lad1024, 1072 tok), long(>=1000 tok) max 0.0261
+PASS  long: every pair within 0.15 of the fp32 margin
+PASS  long: mean |dmargin| <= 0.030
+PASS  long: p99 |dmargin| <= 0.10
+PASS  long: long pairs (>= 1,000 tokens) within 0.10
+[long] 1 queries: gap-rule violations 0, top-1 mismatches 0, top-5/10 set mismatches 0
+PASS  long: pairs more than 0.15 apart in fp32 keep their order
+PASS  long: top-1 matches (except fp32 ties within 0.15)
+PASS  long: top-5 and top-10 sets match (except docs within 0.15 of the cutoff)
+N/A   long: Kendall tau >= 0.98 on every 40-doc query (no query of this set has 40 documents)
+PASS  long: prefix reuse == full prefill (1 query sets, shared prefix >= 1063 tokens)
+PASS  packed == alone (16 pairs)
+PASS  reversed document order
+PASS  shuffled document order, seed 1
+PASS  shuffled document order, seed 2
+PASS  request split in two at 1, 5, 8, 15 (cross-request composition)
+PASS  microbatch budget 1300 tokens
+PASS  microbatch budget 4000 tokens
+PASS  last-layer trim == untrimmed
+PASS  cancelled request reports kCancelled
+PASS  request after a cancelled one is unchanged
+PASS  packing/determinism: the same 8,192 tokens at different pack positions return identical margins
+RESULT engine_test PASS sets=3

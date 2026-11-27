@@ -1,0 +1,21 @@
+# produced at commit 725b7d0 (build machine, gfx1151, ROCm 7.14)
+g120 q00 10 differ 0
+g120 q01 10 differ 0
+g120 q02 10 differ 0
+g120 q03 10 differ 0
+g120 q04 10 differ 0
+g120 q05 10 differ 0
+g120 q06 10 differ 0
+g120 q07 10 differ 0
+g120 q08 10 differ 0
+g120 q09 10 differ 0
+g120 q10 10 differ 0
+g120 q11 10 differ 0
+g40 t00 40 differ 0
+g40 t01 40 differ 0
+g40 t02 40 differ 0
+g40 t03 40 differ 0
+g40 t04 40 differ 0
+g40 t05 40 differ 0
+g40 t06 40 differ 0
+g40 t07 40 differ 0

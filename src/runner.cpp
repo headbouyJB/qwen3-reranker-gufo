@@ -1,0 +1,162 @@
+#include "runner.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
+#include <mutex>
+
+#include "engine.hpp"
+#include "prompt.hpp"
+
+namespace qrr {
+namespace {
+
+// Stable logistic function in fp32.
+float Sigmoid(float m) {
+  if (m >= 0.0F) return 1.0F / (1.0F + std::exp(-m));
+  const float e = std::exp(m);
+  return e / (1.0F + e);
+}
+
+int EnvInt(const char* name, int dflt) {
+  const char* v = std::getenv(name);
+  return (v != nullptr && *v != '\0') ? std::atoi(v) : dflt;
+}
+
+class Runner final : public gufo::ext::RerankRunner {
+ public:
+  Runner(std::unique_ptr<Engine> engine, std::unique_ptr<PromptBuilder> prompt)
+      : engine_(std::move(engine)), prompt_(std::move(prompt)) {
+    dump_path_ = std::getenv("QWEN3_RERANKER_MARGIN_DUMP") ? std::getenv("QWEN3_RERANKER_MARGIN_DUMP") : "";
+    profile_ = EnvInt("QWEN3_RERANKER_PROFILE", 0) != 0;
+  }
+
+  gufo::ext::RerankStatus Rerank(std::string_view query, std::span<const std::string> documents,
+                                 const std::function<bool()>& is_cancelled,
+                                 gufo::ext::RerankScores* out, std::string* error,
+                                 const gufo::ext::RerankRequestOptions& request) override {
+    using gufo::ext::RerankStatus;
+    if (lost_.load()) {
+      if (error) *error = "the device was lost after an earlier error; restart the service";
+      return RerankStatus::kDeviceLost;
+    }
+    if (documents.empty()) {
+      if (error) *error = "no documents";
+      return RerankStatus::kInvalidInput;
+    }
+    std::vector<std::vector<std::int32_t>> seqs;
+    seqs.reserve(documents.size());
+    out->token_counts.clear();
+    for (std::size_t i = 0; i < documents.size(); ++i) {
+      BuiltPrompt p = prompt_->Build(query, request.instruction, documents[i]);
+      if (p.truncated && !request.truncate && !truncate_by_default_) {  // the contract: truncate{false} -> kInputTooLong
+        out->failed_index = i;
+        if (error) {
+          *error = "document " + std::to_string(i) + " exceeds " + std::to_string(kMaxPairTokens) +
+                   " tokens with the template; set truncate to cut its tail";
+        }
+        return RerankStatus::kInputTooLong;
+      }
+      out->token_counts.push_back(p.ids.size());
+      seqs.push_back(std::move(p.ids));
+    }
+    // Shared prefix: the template head through "<Document>:" tokenized on its own. It is used only
+    // when every pair's ids start with exactly those tokens (a cut inside it, or a merge across the
+    // boundary, falls back to full prefill).
+    std::size_t shared = 0;
+    if (use_prefix_) {
+      std::string head = "<Instruct>: ";
+      head += request.instruction.empty() ? std::string_view(kDefaultInstruction) : std::string_view(request.instruction);
+      head += "\n<Query>: ";
+      head += query;
+      head += "\n<Document>:";
+      std::vector<std::int32_t> pre = prompt_->prefix_ids();
+      const auto h = prompt_->Encode(head);
+      pre.insert(pre.end(), h.begin(), h.end());
+      bool ok = true;
+      for (const auto& q : seqs) ok = ok && q.size() > pre.size() && std::equal(pre.begin(), pre.end(), q.begin());
+      if (ok) shared = pre.size();
+    }
+    std::vector<PairScore> res;
+    std::string err;
+    Status st;
+    {
+      std::lock_guard<std::mutex> lock(device_mutex_);  // one request on the device at a time
+      engine_->ResetProfile();
+      st = engine_->Score(seqs, is_cancelled, &res, &err, shared);
+      if (profile_ && st == Status::kOk) {
+        for (const auto& kv : engine_->Profile()) std::fprintf(stderr, "[qwen3-reranker] %-14s %9.2f ms\n", kv.first.c_str(), kv.second);
+      }
+    }
+    switch (st) {
+      case Status::kOk: break;
+      case Status::kCancelled: return RerankStatus::kCancelled;
+      case Status::kInvalid:
+        if (error) *error = err;
+        return RerankStatus::kInvalidInput;
+      case Status::kFailed:
+        if (error) *error = err;
+        return RerankStatus::kFailed;
+      case Status::kDeviceLost:
+        lost_.store(true);
+        if (error) *error = err;
+        return RerankStatus::kDeviceLost;
+    }
+    out->scores.resize(res.size());
+    for (std::size_t i = 0; i < res.size(); ++i) out->scores[i] = Sigmoid(res[i].margin);
+    if (!dump_path_.empty()) DumpMargins(res);
+    return RerankStatus::kOk;
+  }
+
+  std::string ModelId() const override { return "qwen3-reranker-0.6b"; }
+
+  bool device_lost() const noexcept override { return lost_.load(); }
+
+ private:
+  // Called without the device lock held; its own mutex keeps the blocks of concurrent requests apart.
+  void DumpMargins(const std::vector<PairScore>& res) {
+    std::lock_guard<std::mutex> lock(dump_mutex_);
+    std::FILE* f = std::fopen(dump_path_.c_str(), "a");
+    if (f == nullptr) return;
+    for (const auto& r : res) {
+      std::uint32_t bits;
+      std::memcpy(&bits, &r.margin, 4);
+      std::fprintf(f, "%.9g 0x%08x\n", r.margin, bits);
+    }
+    std::fprintf(f, "--\n");
+    std::fclose(f);
+  }
+
+  std::unique_ptr<Engine> engine_;
+  std::unique_ptr<PromptBuilder> prompt_;
+  std::mutex device_mutex_;
+  std::mutex dump_mutex_;
+  std::atomic<bool> lost_{false};
+  std::string dump_path_;
+  bool profile_{false};
+  bool use_prefix_{EnvInt("QWEN3_RERANKER_PREFIX", 0) != 0};
+  // The contract (RerankRequestOptions): truncate{false} returns kInputTooLong for a pair over 8,192 tokens, and
+  // truncate{true} cuts the document tail like the model card's snippet. QWEN3_RERANKER_TRUNCATE=1 makes cutting the
+  // default for requests that do not ask for it.
+  bool truncate_by_default_{EnvInt("QWEN3_RERANKER_TRUNCATE", 0) != 0};
+};
+
+}  // namespace
+
+std::unique_ptr<gufo::ext::RerankRunner> CreateRunner(const gufo::ext::RerankRunnerOptions& options,
+                                                      std::string* error) {
+  EngineOptions eo;
+  eo.max_batch_tokens = EnvInt("QWEN3_RERANKER_BATCH_TOKENS", eo.max_batch_tokens);
+  eo.last_layer_trim = EnvInt("QWEN3_RERANKER_NO_TRIM", 0) == 0;
+  eo.profile = EnvInt("QWEN3_RERANKER_PROFILE", 0) != 0;
+  auto engine = Engine::Create(options.model_root, eo, error);
+  if (!engine) return nullptr;
+  auto prompt = PromptBuilder::Load(options.model_root, static_cast<std::size_t>(engine->config().vocab), error);
+  if (!prompt) return nullptr;
+  return std::make_unique<Runner>(std::move(engine), std::move(prompt));
+}
+
+}  // namespace qrr

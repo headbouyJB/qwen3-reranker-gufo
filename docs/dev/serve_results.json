@@ -1,0 +1,243 @@
+[
+ {
+  "label": "baseline",
+  "commit": "e68ec8f",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   3.192,
+   3.094,
+   3.094
+  ],
+  "profile_ms": {
+   "attention": 621.92,
+   "embed": 1.09,
+   "gemm_down": 311.66,
+   "gemm_gate_up": 804.73,
+   "gemm_o": 306.86,
+   "gemm_qkv": 555.34,
+   "head": 0.02,
+   "norm": 159.05,
+   "qkv_prep": 146.41,
+   "silu_mul": 165.41
+  },
+  "note": "tokenizer as shipped; old per-pair attention and GEMM, unfused elementwise"
+ },
+ {
+  "label": "GEMM set",
+  "commit": "f1b935c",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   2.057,
+   1.965,
+   1.964
+  ],
+  "profile_ms": {
+   "attention": 612.03,
+   "embed": 1.06,
+   "gemm_down": 238.19,
+   "gemm_gate_up": 425.1,
+   "gemm_o": 157.75,
+   "gemm_qkv": 298.54,
+   "head": 0.02,
+   "norm": 62.8,
+   "qkv_prep": 144.72
+  },
+  "note": "padded-pitch GEMM, fused residual and SiLU epilogues (byte-identical)"
+ },
+ {
+  "label": "attention, shared prefix off",
+  "commit": "b5761a2",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.598,
+   1.528,
+   1.53
+  ],
+  "profile_ms": {
+   "attention": 203.87,
+   "embed": 1.27,
+   "gemm_down": 242.21,
+   "gemm_gate_up": 447.33,
+   "gemm_o": 168.48,
+   "gemm_qkv": 373.46,
+   "head": 0.02,
+   "norm": 66.04,
+   "qkv_prep": 3.52
+  },
+  "note": "fused qkv epilogue + packed WMMA attention (zero-product leak); prefix off"
+ },
+ {
+  "label": "attention, opt-in prefix (not exact)",
+  "commit": "b5761a2",
+  "command": "QWEN3_RERANKER_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.492,
+   1.427,
+   1.426
+  ],
+  "profile_ms": {
+   "attention": 200.19,
+   "embed": 1.09,
+   "gemm_down": 221.48,
+   "gemm_gate_up": 412.9,
+   "gemm_o": 154.96,
+   "gemm_qkv": 346.37,
+   "head": 0.04,
+   "norm": 62.43,
+   "qkv_prep": 3.47
+  },
+  "note": "same build with QWEN3_RERANKER_PREFIX=1; not bit-exact (superseded)"
+ },
+ {
+  "label": "causal attention, prefix off",
+  "commit": "a6f1ab7",
+  "command": "QWEN3_RERANKER_NO_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.607,
+   1.53,
+   1.53
+  ],
+  "profile_ms": {
+   "attention": 211.4,
+   "embed": 1.32,
+   "gemm_down": 242.61,
+   "gemm_gate_up": 443.25,
+   "gemm_o": 166.72,
+   "gemm_qkv": 370.26,
+   "head": 0.04,
+   "norm": 66.37,
+   "qkv_prep": 3.51
+  },
+  "note": "diagonal 16-key group on the VALU: causally bit-invariant; prefix off"
+ },
+ {
+  "label": "causal attention + shared prefix (was default)",
+  "commit": "a6f1ab7",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.54,
+   1.465,
+   1.465
+  ],
+  "profile_ms": {
+   "attention": 219.48,
+   "embed": 1.26,
+   "gemm_down": 225.81,
+   "gemm_gate_up": 418.02,
+   "gemm_o": 156.39,
+   "gemm_qkv": 352.37,
+   "head": 0.04,
+   "norm": 62.89,
+   "qkv_prep": 3.47
+  },
+  "note": "same, shared prefix on (the default then; now opt-in): bit-identical to a full prefill on the golden sets, not guaranteed"
+ },
+ {
+  "label": "review fixes, prefix off (default)",
+  "commit": "195fc2b",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.616,
+   1.544,
+   1.542
+  ],
+  "profile_ms": {
+   "attention": 213.86,
+   "embed": 1.13,
+   "gemm_down": 243.64,
+   "gemm_gate_up": 448.48,
+   "gemm_o": 168.81,
+   "gemm_qkv": 373.61,
+   "head": 0.02,
+   "norm": 66.02,
+   "qkv_prep": 3.51
+  },
+  "note": "default: no sharing; truncate, device-loss and launch checks added; margins byte-identical to the previous build"
+ },
+ {
+  "label": "review fixes, opt-in prefix",
+  "commit": "195fc2b",
+  "command": "QWEN3_RERANKER_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.545,
+   1.475,
+   1.473
+  ],
+  "profile_ms": {
+   "attention": 220.96,
+   "embed": 1.11,
+   "gemm_down": 227.48,
+   "gemm_gate_up": 419.29,
+   "gemm_o": 158.49,
+   "gemm_qkv": 354.42,
+   "head": 0.02,
+   "norm": 62.54,
+   "qkv_prep": 3.49
+  },
+  "note": "QWEN3_RERANKER_PREFIX=1 (opt-in): same bits on the golden payload"
+ },
+ {
+  "label": "direct-A GEMM, prefix off (default)",
+  "commit": "725b7d0",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.551,
+   1.479,
+   1.476
+  ],
+  "profile_ms": {
+   "attention": 208.55,
+   "embed": 1.3,
+   "gemm_down": 251.33,
+   "gemm_gate_up": 410.65,
+   "gemm_o": 156.25,
+   "gemm_qkv": 352.65,
+   "head": 0.03,
+   "norm": 67.76,
+   "qkv_prep": 3.76
+  },
+  "note": "final direct-A GEMM header, one shared RoPE function; margins byte-identical; default: no sharing"
+ },
+ {
+  "label": "direct-A GEMM, opt-in prefix",
+  "commit": "725b7d0",
+  "command": "QWEN3_RERANKER_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.492,
+   1.422,
+   1.418
+  ],
+  "profile_ms": {
+   "attention": 216.01,
+   "embed": 1.04,
+   "gemm_down": 240.75,
+   "gemm_gate_up": 382.89,
+   "gemm_o": 150.85,
+   "gemm_qkv": 335.12,
+   "head": 0.03,
+   "norm": 63.73,
+   "qkv_prep": 3.69
+  },
+  "note": "QWEN3_RERANKER_PREFIX=1 (opt-in)"
+ }
+]
