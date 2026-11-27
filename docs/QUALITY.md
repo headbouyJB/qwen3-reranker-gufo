@@ -23,8 +23,8 @@ probability. Three golden sets, all public text: 120 pairs in 12 query sets (2 t
 ## Results
 
 Command: `QRR_TEST_FULL=1 MODEL_DIR=<models>/qwen3-reranker-0.6b-bf16 GOLDEN_DIR=<repo>/goldens qwen3_reranker_engine_test`
-(or `tools/run_gufo_tests.sh`); log `docs/dev/engine_tests.txt` on Gufo `m1-combined`
-(= gufo-org/gufo #1443 `383548b1` + #1442 `bd961cbf`).
+(or `tools/run_gufo_tests.sh`); log `docs/dev/engine_tests.txt` on a Gufo build merging
+gufo-org/gufo #1443 `383548b1` and #1442 `bd961cbf`.
 
 | Set | Pairs | mean | p99 | max | long pairs max | Rank rules |
 |---|---|---|---|---|---|---|
@@ -55,21 +55,21 @@ All in `tests/engine_test.cpp` (run with `QRR_TEST_FULL=1`) and `tests/prompt_te
 | a cancelled request reports cancelled and does not change the next request | `cancelled request reports kCancelled`, `request after a cancelled one is unchanged` |
 | packing/determinism at full length: the three `-cut` pairs end up as the same 8,192 tokens and score identically (full mode only; N/A otherwise) | `packing/determinism: the same 8,192 tokens at different pack positions return identical margins` |
 | separately tokenized prefix equals the in-document prefix; ids equal HF for every golden pair; NFD pair = 705 tokens; truncation keeps the suffix | `tests/prompt_test.cpp` |
-| opt-in mode only (`QWEN3_RERANKER_PREFIX=1`): the shared query prefix, computed once per micro-batch, equals a full prefill of every pair. By default there is no sharing, so this is trivially true; in the opt-in mode it is bit-identical on all golden sets but **not guaranteed** (a WMMA zero column flushes a denormal or -0 accumulator, `docs/FORWARD.md`) | `g120/g40/long: prefix reuse == full prefill` (all 21 query sets of the three sets; the standalone-CLI scan of the 20 g120/g40 sets is `docs/dev/pfxscan_output.txt`), and the served dump is identical with the prefix on (`docs/dev/serve_margins_prefix.txt`, same md5 as the default `docs/dev/serve_margins.txt`) |
+| the shared query prefix (on by default), computed once per micro-batch, equals the per-pair prefill bitwise, **exact by construction** (canonical tiling: the prefix rows run identical tiles and WMMA sequences either way, `docs/FORWARD.md`); both modes are also compared on the data | `g120/g40/long: prefix reuse == full prefill` (all 21 query sets of the three sets; the standalone-CLI scan of the 20 g120/g40 sets is `docs/dev/pfxscan_output.txt`), and the served dump is identical with `QWEN3_RERANKER_NO_PREFIX=1` (`docs/dev/serve_margins_noprefix.txt`, same md5 as the default `docs/dev/serve_margins.txt`) |
 
 Speed changes are gated on byte-identical margin dumps of all three sets against the previous build
 (`tools/gate.sh <tag>`, the margin dumps of the default configuration, then `tools/bytecmp.py <old> <new>`). The current baseline is in
 `docs/dev/margins_{g120,g40,long}.json` (bit patterns in the `bits` field) and `docs/dev/serve_margins.txt` (the served
 40 x 1,070 request).
 
-## Why the opt-in prefix mode needs a VALU step
+## Why the prefix guarantee needs a VALU step and canonical tiling
 
 A gfx1151 `v_wmma` 16-term sum is not neutral to a term whose probability is exactly 0: the V of that key changes how the
 other terms round. A query row would then depend on the V of later keys that share its 16-key group, and a prefix
 computed once could not equal each pair's full prefill. The attention kernel therefore takes each query's diagonal
 16-key group out of the WMMA (its probability column is zeroed, which leaves the accumulator exact for normal or +0 accumulators) and adds it on the
 VALU in a fixed order (`docs/EXPERIMENTS.md`). Probes: `tools/wmma_zero_probe.hip`, `tools/wmma_zero_columns.hip`. The zero column is exact
-only for normal or +0 accumulators, which is why the prefix mode stays opt-in.
+only for normal or +0 accumulators, so the prefix guarantee does not rely on it but on canonical tiling.
 
 ## Not covered (stated, not claimed)
 

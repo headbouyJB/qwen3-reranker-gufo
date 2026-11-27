@@ -141,6 +141,14 @@ struct Engine::Impl {
     if (stream) (void)hipStreamDestroy(stream);
   }
 
+  std::size_t BoundaryOf(const std::vector<std::int32_t>& ids) const {
+    const auto& mk = opts.boundary_marker;
+    if (!opts.canonical_tiling || mk.empty() || ids.size() < mk.size()) return 0;
+    for (std::size_t i = 0; i + mk.size() <= ids.size(); ++i) {
+      if (std::equal(mk.begin(), mk.end(), ids.begin() + static_cast<std::ptrdiff_t>(i))) return i + mk.size();
+    }
+    return 0;
+  }
   void LoadWeights(const std::string& dir);
   void Upload(DevBuf<std::uint16_t>& dst, std::size_t offset_elems, const char* src, std::size_t elems);
   // rows x cols matrix into dst at row `row0`, row pitch ld (elements).
@@ -346,11 +354,27 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
   // Attention plans (kernels.hpp). Full plan: every packed row is a query; a shared prefix is its own sequence and its
   // K/V rows also feed the head of each pair slot range. Trim plan (last layer only): one query per pair (the last
   // token), keys = prefix rows + the pair own rows.
+  // Canonical tiling: a pair with boundary B (prefix of B tokens) is two sequences, positions [0, B) and [B, n), in the packed
+  // layout of the shared mode too (prefix rows then are the pair's own rows instead of the shared ones), so the tile table of a
+  // prefix row is the same with or without sharing.
+  std::vector<int> bnd(static_cast<std::size_t>(P), 0);
+  if (shared == 0 && opts.canonical_tiling) {
+    for (int p = 0; p < P; ++p) {
+      const std::size_t b = BoundaryOf(*batch[static_cast<std::size_t>(p)]);
+      if (b > 0 && static_cast<int>(b) < static_cast<int>(batch[static_cast<std::size_t>(p)]->size())) bnd[static_cast<std::size_t>(p)] = static_cast<int>(b);
+    }
+  }
   std::vector<k::SeqSpec> specs;
-  if (shared > 0) specs.push_back({0, shared, 0, 0, 0});
+  if (shared > 0) specs.push_back({0, shared, 0, 0, 0, 0});
   for (int p = 0; p < P; ++p) {
     const std::size_t sp = static_cast<std::size_t>(p);
-    specs.push_back({pair_off[sp], pair_n[sp], shared, shared, pair_off[sp]});
+    const int b = bnd[sp];
+    if (b > 0) {
+      specs.push_back({pair_off[sp], b, 0, 0, pair_off[sp], 0});
+      specs.push_back({pair_off[sp] + b, pair_n[sp] - b, b, b, pair_off[sp] + b, pair_off[sp]});
+    } else {
+      specs.push_back({pair_off[sp], pair_n[sp], shared, shared, pair_off[sp], 0});
+    }
   }
   const k::AttnPlan full = k::BuildAttnPlan(specs, T);
   k::AttnPlan trim;
@@ -359,7 +383,8 @@ Status Engine::Impl::Forward(const std::vector<const std::vector<std::int32_t>*>
     std::vector<k::SeqSpec> ts;
     for (int p = 0; p < P; ++p) {
       const std::size_t sp = static_cast<std::size_t>(p);
-      ts.push_back({p, 1, shared + pair_n[sp] - 1, shared, pair_off[sp]});
+      if (bnd[sp] > 0) ts.push_back({p, 1, pair_n[sp] - 1, bnd[sp], pair_off[sp] + bnd[sp], pair_off[sp]});
+      else ts.push_back({p, 1, shared + pair_n[sp] - 1, shared, pair_off[sp], 0});
       tilepos[sp] = shared + pair_n[sp] - 1;
     }
     trim = k::BuildAttnPlan(ts, T);
@@ -525,6 +550,10 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
           if (err) *err = "sequence " + std::to_string(q) + " does not start with the declared shared prefix";
           return Status::kInvalid;
         }
+        if (m.opts.canonical_tiling && m.BoundaryOf(seqs[q]) != shared_prefix) {
+          if (err) *err = "sequence " + std::to_string(q) + ": the shared prefix is not this pair's canonical boundary";
+          return Status::kInvalid;
+        }
       }
     }
     std::size_t i = 0;
@@ -554,6 +583,8 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
     return Status::kFailed;
   }
 }
+
+std::size_t Engine::Boundary(const std::vector<std::int32_t>& ids) const { return impl_->BoundaryOf(ids); }
 
 const ModelConfig& Engine::config() const { return impl_->cfg; }
 const std::map<std::string, double>& Engine::Profile() const { return impl_->profile; }

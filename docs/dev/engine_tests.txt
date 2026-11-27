@@ -1,4 +1,4 @@
-# produced at commit 725b7d0 (build machine, gfx1151, ROCm 7.14)
+# produced at commit d6b01d4 (build machine, gfx1151, ROCm 7.14)
 PASS  reranker checkpoint is claimed
 PASS  reranker artifacts resolve
 PASS  a plain Qwen3 language model (no reranker template) is not claimed
@@ -42,7 +42,7 @@ PASS  long: pairs more than 0.15 apart in fp32 keep their order
 PASS  long: top-1 matches (except fp32 ties within 0.15)
 PASS  long: top-5 and top-10 sets match (except docs within 0.15 of the cutoff)
 N/A   long: Kendall tau >= 0.98 on every 40-doc query (no query of this set has 40 documents)
-PASS  long: prefix reuse == full prefill (1 query sets, shared prefix >= 1063 tokens)
+PASS  long: prefix reuse == full prefill (1 query sets, shared prefix >= 77 tokens)
 PASS  packed == alone (16 pairs)
 PASS  reversed document order
 PASS  shuffled document order, seed 1

@@ -73,7 +73,7 @@ RR_DOCS_DIR=<dir of markdown files> RR_PORT=8099 python3 tools/rerank_payload.py
 ```
 
 Developer environment variables (not for production): `QWEN3_RERANKER_BATCH_TOKENS`, `QWEN3_RERANKER_NO_TRIM`,
-`QWEN3_RERANKER_PREFIX=1` (opt-in shared query prefix, see docs/EXPERIMENTS.md), `QWEN3_RERANKER_PROFILE`, `QWEN3_RERANKER_MARGIN_DUMP=<file>`,
+`QWEN3_RERANKER_NO_PREFIX=1` (do not share the query prefix), `QWEN3_RERANKER_NO_CANON=1` (pre-canonical tiling; experiments only), `QWEN3_RERANKER_PROFILE`, `QWEN3_RERANKER_MARGIN_DUMP=<file>`,
 `QWEN3_RERANKER_TRUNCATE=1` (truncate over-length pairs unless the request says otherwise; the default follows the request's `truncate`, false meaning refuse).
 
 ## 3. Regenerating the goldens

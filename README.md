@@ -5,8 +5,8 @@ through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/
 
 Status: **development (0.1.0), not released.** Maintainer: headbouyJB.
 
-Supported Gufo revisions: a build with gufo-org/gufo #1443 at head `383548b1` (the `rerank` capability) and #1442 at head
-`bd961cbf` (tokenizer), as combined in the `m1-combined` branch. Requirements:
+Supported Gufo revisions: a Gufo build that merges both PR branches (headbouyJB/gufo `rerank-capability` at `383548b1`, the `rerank`
+capability, and `qwen3-pretokenizer` at `bd961cbf`, the tokenizer). Requirements:
 
 - a Gufo build that contains two open upstream pull requests: **gufo-org/gufo #1443** (the `rerank` capability; discussion
   #1434) and **gufo-org/gufo #1442** (accept the Qwen3 pre-tokenizer split, so the model's `tokenizer.json` loads as
@@ -21,10 +21,10 @@ Supported Gufo revisions: a build with gufo-org/gufo #1443 at head `383548b1` (t
   fp32 ([docs/FORWARD.md](docs/FORWARD.md)).
 - Runs the whole request as packed GPU forwards: no padding, exact BF16 weights (no quantisation), bf16 GEMM inputs with
   fp32 accumulation, fp32 residual/norms/RoPE/softmax/head, f16 K/V and attention probabilities. The two-row head and the
-  last-layer trim are exact savings. Computing the shared query prefix once is an opt-in (`QWEN3_RERANKER_PREFIX=1`): it
-  matched a full prefill bit for bit on every golden set, but exactness is not proven (see docs/EXPERIMENTS.md).
+  last-layer trim are exact savings, and so is computing the shared query prefix once (on by default; exact by construction
+  through canonical tiling, see docs/FORWARD.md).
 - Every result is **independent of the batch**: a pair scores the same bits alone, packed with others, reordered, split
-  across micro-batches or requests, with the last layer trimmed or not ([docs/QUALITY.md](docs/QUALITY.md); each
+  across micro-batches or requests, with the shared prefix computed once or not, with the last layer trimmed or not ([docs/QUALITY.md](docs/QUALITY.md); each
   guarantee has a test).
 
 ## Build and use
@@ -59,7 +59,8 @@ Face reference on every pair (including the NFD pair, 705 tokens; llama.cpp give
 
 One request of 40 documents, 42,765 prompt tokens (about 1,070 per pair), through `gufo serve rerank` over HTTP, Strix
 Halo APU, ROCm 7.14. Commands, per-stage profiles and per-path percentages of the ceiling:
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md) (generated from `docs/dev/serve_results.json`).
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) (generated from `docs/dev/serve_results.json`). Build labels such as `d6b01d4` name
+pre-publication development builds; they are not in this repository's history.
 
 | Build | Request time | Tokens/s |
 |---|---|---|
@@ -68,17 +69,18 @@ Halo APU, ROCm 7.14. Commands, per-stage profiles and per-path percentages of th
 | packed WMMA attention with fused qkv epilogue (`b5761a2`) | 1.53 s | 28.0k |
 | causally bit-invariant attention, shared prefix off (`a6f1ab7`) | 1.53 s | 28.0k |
 | review fixes, default: no prefix sharing (`195fc2b`; margins byte-identical to the row above) | 1.54 s | 27.7k |
-| same with `QWEN3_RERANKER_PREFIX=1` (opt-in, not guaranteed exact) | 1.47 s | 29.0k |
-| final direct-A GEMM (`725b7d0`; byte-identical margins), default: no prefix sharing | 1.48 s | 28.9k |
-| same with `QWEN3_RERANKER_PREFIX=1` (opt-in) | 1.42 s | 30.1k |
+| same with `QWEN3_RERANKER_PREFIX=1` (opt-in, not guaranteed exact; variable removed, sharing is now the default) | 1.47 s | 29.0k |
+| final direct-A GEMM (`725b7d0`; byte-identical margins), no prefix sharing | 1.48 s | 28.9k |
+| canonical tiling, shared prefix on (default, `d6b01d4`; byte-identical margins) | 1.42 s | 30.1k |
+| same with `QWEN3_RERANKER_NO_PREFIX=1` | 1.50 s | 28.4k |
 
 For comparison, llama.cpp (Vulkan, Q8_0) on the same hardware needs 3.64 s for this request (3.97 s in the re-measurement
-of the day before; [docs/dev/llama_cpp_reference.md](docs/dev/llama_cpp_reference.md)). The default build is 2.5x faster
+of the day before; [docs/dev/llama_cpp_reference.md](docs/dev/llama_cpp_reference.md)). The default build is 2.6x faster
 and uses exact BF16 weights.
 
 Share of the per-path ceiling (GEMM 0.754 s at 50 TFLOPS, attention 0.105 s, elementwise about 0.05 s; best achievable
-about 0.83 s), default build: GEMM 64%, attention 50%, elementwise 69%, whole request 56%
-(with the opt-in prefix: 68%, 49%, 73%, 58%). The target was 80% per path, 1.05 to 1.1 s;
+about 0.83 s), default build: GEMM 68%, attention 49%, elementwise 73%, whole request 58%
+(without prefix sharing: 64%, 48%, 69%, 55%). The target was 80% per path, 1.05 to 1.1 s;
 the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) and [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Limitations
@@ -104,6 +106,6 @@ the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) a
 
 ## Release history
 
-- 0.1.0 (unreleased): first complete version; exact scoring, packed GPU forward, shared prefix, causally bit-invariant attention.
+- 0.1.0 (unreleased): first complete version; exact scoring, packed GPU forward, canonical tiling with an exact shared prefix, causally bit-invariant attention.
 
 Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md). License: MIT.

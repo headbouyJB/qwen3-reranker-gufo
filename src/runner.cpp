@@ -77,7 +77,7 @@ class Runner final : public gufo::ext::RerankRunner {
       const auto h = prompt_->Encode(head);
       pre.insert(pre.end(), h.begin(), h.end());
       bool ok = true;
-      for (const auto& q : seqs) ok = ok && q.size() > pre.size() && std::equal(pre.begin(), pre.end(), q.begin());
+      for (const auto& q : seqs) ok = ok && q.size() > pre.size() && std::equal(pre.begin(), pre.end(), q.begin()) && engine_->Boundary(q) == pre.size();
       if (ok) shared = pre.size();
     }
     std::vector<PairScore> res;
@@ -137,7 +137,7 @@ class Runner final : public gufo::ext::RerankRunner {
   std::atomic<bool> lost_{false};
   std::string dump_path_;
   bool profile_{false};
-  bool use_prefix_{EnvInt("QWEN3_RERANKER_PREFIX", 0) != 0};
+  bool use_prefix_{EnvInt("QWEN3_RERANKER_NO_PREFIX", 0) == 0};
   // The contract (RerankRequestOptions): truncate{false} returns kInputTooLong for a pair over 8,192 tokens, and
   // truncate{true} cuts the document tail like the model card's snippet. QWEN3_RERANKER_TRUNCATE=1 makes cutting the
   // default for requests that do not ask for it.
@@ -152,6 +152,7 @@ std::unique_ptr<gufo::ext::RerankRunner> CreateRunner(const gufo::ext::RerankRun
   eo.max_batch_tokens = EnvInt("QWEN3_RERANKER_BATCH_TOKENS", eo.max_batch_tokens);
   eo.last_layer_trim = EnvInt("QWEN3_RERANKER_NO_TRIM", 0) == 0;
   eo.profile = EnvInt("QWEN3_RERANKER_PROFILE", 0) != 0;
+  eo.canonical_tiling = EnvInt("QWEN3_RERANKER_NO_CANON", 0) == 0;
   auto engine = Engine::Create(options.model_root, eo, error);
   if (!engine) return nullptr;
   auto prompt = PromptBuilder::Load(options.model_root, static_cast<std::size_t>(engine->config().vocab), error);

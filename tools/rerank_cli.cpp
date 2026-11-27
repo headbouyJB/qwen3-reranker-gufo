@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
     else if (a == "--only") only = next();
     else if (a == "--batch") opts.max_batch_tokens = std::atoi(next().c_str());
     else if (a == "--no-trim") opts.last_layer_trim = false;
+    else if (a == "--no-canon") opts.canonical_tiling = false;  // tile every pair from position 0 (the pre-canonical tiling)
     else if (a == "--profile") opts.profile = true;
     else if (a == "--repeat") repeat = std::atoi(next().c_str());
     else if (a == "--replicate") replicate = std::atoi(next().c_str());  // repeat the selected list N times (timing payloads)
@@ -68,12 +69,6 @@ int main(int argc, char** argv) {
   for (int r = 0; r < replicate; ++r) {
     for (auto p : perm) { run.push_back(seqs[p]); run_src.push_back(p); }
   }
-  if (shared_auto) {  // common prefix per query set: only meaningful with --only of one set
-    std::size_t n = run.empty() ? 0 : run[0].size();
-    for (const auto& r : run) { std::size_t k = 0; while (k < n && k < r.size() && r[k] == run[0][k]) ++k; n = k; }
-    shared = static_cast<long>(n);
-    std::fprintf(stderr, "shared prefix: %ld tokens\n", shared);
-  }
   std::size_t total_tokens = 0;
   for (const auto& s : run) total_tokens += s.size();
 
@@ -84,6 +79,10 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "loaded in %.2f s, device bytes %.2f GiB\n",
                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                static_cast<double>(eng->DeviceBytes()) / (1 << 30));
+  if (shared_auto) {  // the canonical boundary of the first selected pair (only meaningful with --only of one query set)
+    shared = run.empty() ? 0 : static_cast<long>(eng->Boundary(run[0]));
+    std::fprintf(stderr, "shared prefix: %ld tokens\n", shared);
+  }
   std::vector<qrr::PairScore> res;
   for (int r = 0; r < repeat; ++r) {
     eng->ResetProfile();

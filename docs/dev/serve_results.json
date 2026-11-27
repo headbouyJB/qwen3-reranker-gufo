@@ -239,5 +239,53 @@
    "qkv_prep": 3.69
   },
   "note": "QWEN3_RERANKER_PREFIX=1 (opt-in)"
+ },
+ {
+  "label": "canonical tiling, shared prefix on (default)",
+  "commit": "d6b01d4",
+  "command": "RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.493,
+   1.423,
+   1.419
+  ],
+  "profile_ms": {
+   "attention": 216.0,
+   "embed": 1.03,
+   "gemm_down": 241.94,
+   "gemm_gate_up": 382.59,
+   "gemm_o": 152.31,
+   "gemm_qkv": 335.52,
+   "head": 0.03,
+   "norm": 63.45,
+   "qkv_prep": 3.64
+  },
+  "note": "canonical tiling: prefix shared, bit-identical to a full prefill by construction"
+ },
+ {
+  "label": "canonical tiling, prefix off",
+  "commit": "d6b01d4",
+  "command": "QWEN3_RERANKER_NO_PREFIX=1 RR_DOCS_DIR=<docs> QWEN3_RERANKER_PROFILE=1 QWEN3_RERANKER_MARGIN_DUMP=<dump> OUT=<out> tools/serve_bench.sh",
+  "documents": 40,
+  "tokens": 42765,
+  "seconds_per_rep": [
+   1.571,
+   1.506,
+   1.502
+  ],
+  "profile_ms": {
+   "attention": 219.61,
+   "embed": 1.09,
+   "gemm_down": 263.69,
+   "gemm_gate_up": 409.46,
+   "gemm_o": 160.6,
+   "gemm_qkv": 353.64,
+   "head": 0.03,
+   "norm": 67.53,
+   "qkv_prep": 3.64
+  },
+  "note": "QWEN3_RERANKER_NO_PREFIX=1: every pair recomputes its prefix"
  }
 ]

@@ -73,10 +73,9 @@ added on the VALU in fixed order; all other groups are fully valid or fully mask
   and the head run for each pair's last position only (about 3.1% of the linear FLOPs). Bit-identical to the
   untrimmed layer, because every kernel is batch-invariant (test: `last-layer trim == untrimmed`).
 
-- **Shared prefix (opt-in, `QWEN3_RERANKER_PREFIX=1`; off by default).** The template head through `<Document>:` (identical
-  for every pair of a request) runs once per micro-batch as its own sequence; each pair's slot range holds copies of its K/V.
-  It is bit-identical to a full prefill on every golden query set (all 21), but that is not guaranteed: see "WMMA zero
-  columns" below. It is therefore not an exact saving and is not taken by default.
+- **Shared prefix (on by default; `QWEN3_RERANKER_NO_PREFIX=1` turns it off).** The template head through `<Document>:`
+  (identical for every pair of a request) runs once per micro-batch as its own sequence; each pair's slot range holds copies of
+  its K/V. It is bit-identical to a full prefill by construction, because of canonical tiling (below), not by a numerical argument.
 
 ## WMMA zero columns: flush and sign of zero
 
@@ -84,8 +83,23 @@ A `v_wmma_f32_16x16x16_f16` whose P column is exactly 0 leaves a *normal* fp32 a
 (`tools/wmma_zero_columns.hip`, output `docs/dev/wmma_zero_columns_output.txt`). It does not for two accumulator values:
 an fp32 **denormal** is flushed to +0, and **-0 becomes +0**. The second is the `fma(0, V, -0)` edge: 0 * V is +0 for
 V >= 0, and (+0) + (-0) is +0 under round-to-nearest. The attention accumulator can in principle hold such a value after
-`o *= corr`. The diagonal 16-key group is therefore added on the VALU in a fixed order, and the claim "prefix == full prefill" is proven only for normal or +0
-accumulators; that is why the shared prefix is opt-in.
+`o *= corr`. The diagonal 16-key group is therefore added on the VALU in a fixed order. An argument that two runs agree
+"because a zero column changes nothing" holds only for normal or +0 accumulators, so the exactness of the shared prefix does not
+rest on it: it rests on canonical tiling, below.
+
+## Canonical tiling (why the shared prefix is exact by construction)
+
+Every pair is two attention sequences, whatever the mode: positions [0, B) and [B, n), where B is the pair's own boundary, the
+index just past the first `<Document` `>:` token pair of its ids (`Engine::Boundary`; computable from the pair alone). The
+query tiles of each part start at the part's first position (0 and B), the key slots of the second part begin with copies of the
+first part's K/V, and each sequence owns its 32-aligned slot range. With sharing, the first part of every pair is one common
+sequence computed once and the second part reads copies of its K/V; without sharing, each pair computes its own first part.
+Either way a prefix row (position < B) has the same tile (same rows, same last chunk, same chunk loop) over the same slot
+contents (its K/V and zero pad beyond B), and a document row has the same tile over the same copies. Both runs therefore
+execute identical WMMA and VALU sequences on identical operands: the result is equal bitwise whatever a zero column does to
+a denormal or -0 accumulator, because the flush happens identically. K/V rows are batch-invariant, so the prefix's K/V values
+are the same whether computed once or per pair. Sharing is used only when every pair's boundary equals the shared length
+(`Engine::Score` refuses otherwise; the runner falls back to no sharing).
 
 ## Batch invariance (why packing is exact)
 
@@ -102,9 +116,8 @@ A token's result must not depend on its neighbours, on `M`, or on the micro-batc
 Why the default mode stays provably exact although a WMMA zero column flushes denormal and -0 accumulators (see "WMMA zero
 columns"): each query's tile and chunk sequence depends only on its own sequence (its position, its tile's rows and its
 tile's last chunk), so a pair scored alone, packed with others, reordered or split executes the identical operations for
-that query, zero-probability columns included, and the flush happens identically in every case. The shared-prefix mode is
-the one that changes this: the pair tiles then start at `first_pos = shared` instead of 0, so the tile boundaries, and with
-them the trailing zero-column chunks a prefix-region query sees, differ from a full prefill. That is why that mode is not
-claimed exact.
+that query, zero-probability columns included, and the flush happens identically in every case. Canonical tiling extends the same
+argument to the shared prefix (section above): the tile sequence of a prefix row no longer depends on whether the prefix is
+shared.
 
 hipBLASLt was not used: its algorithm choice follows `M`, which changes bits (measured in the phase-1 GEMM study before this extension; not reproduced in this repository).

@@ -155,7 +155,7 @@ void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x, std::uint16_
 AttnPlan BuildAttnPlan(const std::vector<SeqSpec>& seqs, int rows) {
   std::vector<rra::SeqSpec> sp;
   sp.reserve(seqs.size());
-  for (const SeqSpec& s : seqs) sp.push_back({s.q_row0, s.q_count, s.first_pos, s.pre_len, s.own_row});
+  for (const SeqSpec& s : seqs) sp.push_back({s.q_row0, s.q_count, s.first_pos, s.pre_len, s.own_row, s.pre_row0});
   rra::Plan pl = rra::BuildPlan(sp);
   rra::RowSlots rs = rra::BuildRowSlots(pl.slot_row, rows);
   AttnPlan out;

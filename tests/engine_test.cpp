@@ -173,12 +173,10 @@ bool PrefixReuse(qrr::Engine& eng, const Set& s, std::size_t* sets_checked, std:
     if (kv.second.size() < 2) continue;
     Seqs g;
     for (auto i : kv.second) g.push_back(s.seqs[i]);
-    std::size_t lcp = g[0].size();
-    for (const auto& q : g) {
-      std::size_t k = 0;
-      while (k < lcp && k < q.size() && q[k] == g[0][k]) ++k;
-      lcp = std::min(k, q.size() - 1);
-    }
+    const std::size_t lcp = eng.Boundary(g[0]);  // the pair's canonical boundary: the end of the template head through "<Document>:"
+    bool same = lcp > 0;
+    for (const auto& q : g) same = same && q.size() > lcp && eng.Boundary(q) == lcp && std::equal(g[0].begin(), g[0].begin() + static_cast<std::ptrdiff_t>(lcp), q.begin());
+    if (!same) return false;
     std::vector<qrr::PairScore> r;
     if (eng.Score(g, nullptr, &r, &err, lcp) != qrr::Status::kOk) return false;
     for (std::size_t j = 0; j < g.size(); ++j) ok &= Bits(r[j].margin) == Bits(s.res[kv.second[j]].margin);

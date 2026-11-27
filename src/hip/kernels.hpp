@@ -40,6 +40,7 @@ struct SeqSpec {
   int first_pos;  // sequence position of the first query
   int pre_len;    // keys 0..pre_len-1 come from packed rows 0..pre_len-1 (shared prefix)
   int own_row;    // key pre_len + i comes from packed row own_row + i
+  int pre_row0 = 0;  // key p < pre_len comes from packed row pre_row0 + p
 };
 struct AttnPlan {
   std::vector<std::uint32_t> tiles;         // 4 words per tile: q_begin, q_count, slot_base, pos0
