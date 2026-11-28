@@ -55,6 +55,8 @@ For scale, llama.cpp with Q8_0 weights on the 320-pair set: mean 0.129, p99 0.59
 (goldens/TOLERANCES.md section 1). This engine's mean error is about 7x lower (0.0184 against 0.129 on the same set). Token counts equal the Hugging
 Face reference on every pair (including the NFD pair, 705 tokens; llama.cpp gives 717).
 
+How the model compares with four other open rerankers on our golden sets and BEIR SciFact (reference fp32 scores, with confidence intervals and FLOP cost): [docs/QUALITY-COMPARISON.md](docs/QUALITY-COMPARISON.md).
+
 ## Speed
 
 One request of 40 documents, 42,765 prompt tokens (about 1,070 per pair), through `gufo serve rerank` over HTTP, Strix
@@ -103,7 +105,7 @@ the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) a
 | `tests/` | probe and prompt (CPU), engine (GPU: accuracy and exactness) |
 | `tools/` | standalone build, `rerank_cli`, byte-identity gate, golden builder and comparers, payload, benchmark tables |
 | `goldens/` | three golden sets (public text), HF token ids, fp32 reference margins, tolerances |
-| `docs/` | `QUALITY.md`, `BENCHMARKS.md`, `EXPERIMENTS.md`, `FORWARD.md`; `docs/dev/` holds the raw result files with commands |
+| `docs/` | `QUALITY.md`, `QUALITY-COMPARISON.md`, `BENCHMARKS.md`, `EXPERIMENTS.md`, `FORWARD.md`; `docs/dev/` holds the raw result files with commands |
 | `functional/` | `devlab.json`, `impact.json` for Gufo's functional harness |
 
 ## Release history
