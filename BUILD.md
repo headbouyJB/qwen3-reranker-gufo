@@ -1,8 +1,8 @@
 # Building and testing
 
-Requirements: a Gufo build that contains both of these open upstream changes (gufo-org/gufo): #1443, the `rerank`
-capability (`gufo serve rerank`, `rerank.hpp`), and #1442, which lets Gufo's tokenizer load the Qwen3
-`tokenizer.json` pre-tokenizer split as shipped. Without #1442 the model's tokenizer file is rejected; without #1443
+Requirements: a Gufo build that contains both of these upstream changes (gufo-org/gufo): #1443, the `rerank`
+capability (`gufo serve rerank`, `rerank.hpp`; open), and #1442, which lets Gufo's tokenizer load the Qwen3
+`tokenizer.json` pre-tokenizer split as shipped (in `main`). Without #1442 the model's tokenizer file is rejected; without #1443
 there is no `rerank` capability to register with. Verified on gfx1151 (Strix Halo) with ROCm 7.14 (standalone tools)
 and Gufo's nix devshell (in-tree build).
 

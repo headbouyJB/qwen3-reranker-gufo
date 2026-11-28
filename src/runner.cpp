@@ -23,6 +23,23 @@ float Sigmoid(float m) {
   return e / (1.0F + e);
 }
 
+// The text of a query or document. False, naming the part, for an image or video part.
+bool TextOf(const gufo::ext::RerankInput& input, const std::string& what, std::string* text, std::string* error) {
+  for (const auto& part : input.content) {
+    if (part.type != gufo::ext::EmbeddingPart::Type::kText) {
+      if (error) {
+        *error = what + " has " + (part.type == gufo::ext::EmbeddingPart::Type::kImage   ? "an image"
+                                   : part.type == gufo::ext::EmbeddingPart::Type::kVideo ? "a video"
+                                                                                          : "an audio") +
+                 " part; Qwen3-Reranker scores text only";
+      }
+      return false;
+    }
+    *text += part.value;
+  }
+  return true;
+}
+
 int EnvInt(const char* name, int dflt) {
   const char* v = std::getenv(name);
   return (v != nullptr && *v != '\0') ? std::atoi(v) : dflt;
@@ -36,11 +53,21 @@ class Runner final : public gufo::ext::RerankRunner {
     profile_ = EnvInt("QWEN3_RERANKER_PROFILE", 0) != 0;
   }
 
-  gufo::ext::RerankStatus Rerank(std::string_view query, std::span<const std::string> documents,
+  gufo::ext::RerankStatus Rerank(const gufo::ext::RerankInput& query_input,
+                                 std::span<const gufo::ext::RerankInput> document_inputs,
                                  const std::function<bool()>& is_cancelled,
                                  gufo::ext::RerankScores* out, std::string* error,
                                  const gufo::ext::RerankRequestOptions& request) override {
     using gufo::ext::RerankStatus;
+    // Qwen3-Reranker reads text only: the parts of an input are joined, and an image or video part is refused.
+    std::string query;
+    if (!TextOf(query_input, "the query", &query, error)) return RerankStatus::kUnsupportedInput;
+    std::vector<std::string> documents(document_inputs.size());
+    for (std::size_t i = 0; i < document_inputs.size(); ++i) {
+      if (!TextOf(document_inputs[i], "document " + std::to_string(i), &documents[i], error)) {
+        return RerankStatus::kUnsupportedInput;
+      }
+    }
     if (lost_.load()) {
       if (error) *error = "the device was lost after an earlier error; restart the service";
       return RerankStatus::kDeviceLost;
