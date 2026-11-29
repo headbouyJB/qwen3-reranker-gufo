@@ -24,7 +24,8 @@ probability. Three golden sets, all public text: 120 pairs in 12 query sets (2 t
 
 Command: `QRR_TEST_FULL=1 MODEL_DIR=<models>/qwen3-reranker-0.6b-bf16 GOLDEN_DIR=<repo>/goldens qwen3_reranker_engine_test`
 (or `tools/run_gufo_tests.sh`); log `docs/dev/engine_tests.txt` on a Gufo build merging
-gufo-org/gufo #1443 `383548b1` and #1442 `bd961cbf`.
+gufo-org/gufo #1443 `383548b1` and #1442 `bd961cbf`. Rebuilt on upstream `main` at `f79f98a0` (which has both): all
+three tests pass, the 447 golden margins are bit-identical to the previous build, and serving the 40-document payload takes 1.25 s as before.
 
 | Set | Pairs | mean | p99 | max | long pairs max | Rank rules |
 |---|---|---|---|---|---|---|

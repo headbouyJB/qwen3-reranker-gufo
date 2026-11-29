@@ -1,16 +1,15 @@
 # qwen3-reranker-gufo
 
 A [Gufo](https://github.com/gufo-org/gufo) extension that serves **Qwen3-Reranker-0.6B** (official BF16 safetensors)
-through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/reranking` and `/rerank`.
+through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` and `/v2/rerank`.
 
 Status: **development (0.1.0), not released.** Maintainer: headbouyJB.
 
-Supported Gufo revisions: Gufo `main` with the PR branch for the `rerank` capability (headbouyJB/gufo, tip `29f696db`,
-rebased on `main` at `00fd89c5`) on top. Requirements:
+Supported Gufo revisions: upstream Gufo `main` from `a07856bb` on (built and gated at `f79f98a0`). Requirements:
 
-- a Gufo build that contains **gufo-org/gufo #1443** (the `rerank` capability; discussion #1434), which is open, and
-  **gufo-org/gufo #1442** (accept the Qwen3 pre-tokenizer split, so the model's `tokenizer.json` loads as shipped),
-  which is in `main`. Neither is in a Gufo release yet;
+- a Gufo build that contains **gufo-org/gufo #1443** (the `rerank` capability and `gufo serve rerank`; discussion
+  #1434) and **gufo-org/gufo #1442** (accept the Qwen3 pre-tokenizer split, so the model's `tokenizer.json` loads as
+  shipped). Both are in `main`; neither is in a Gufo release yet (v0.37.0 has neither);
 - an AMD Strix Halo GPU (gfx1151) with ROCm 7.14; the kernels use gfx11 WMMA and wave32;
 - the official `Qwen/Qwen3-Reranker-0.6B` safetensors (revision `e61197ed45024b0ed8a2d74b80b4d909f1255473`).
 
@@ -26,13 +25,13 @@ rebased on `main` at `00fd89c5`) on top. Requirements:
 - Every result is **independent of the batch**: a pair scores the same bits alone, packed with others, reordered, split
   across micro-batches or requests, with the shared prefix computed once or not, with the last layer trimmed or not ([docs/QUALITY.md](docs/QUALITY.md); each
   guarantee has a test).
-- Reads text only. The `rerank` API passes queries and documents as parts (text, image, video); an image or video part
+- Reads text only. The `rerank` API passes queries and documents as parts (text, image, video, audio); an image, video or audio part
   is refused with a 400 `unsupported_input` that names the input.
 
 ## Build and use
 
 ```sh
-# in-tree build (Gufo main with #1443, extension compiled in) and tests: see BUILD.md
+# in-tree build (upstream Gufo main, extension compiled in) and tests: see BUILD.md
 WORK_ROOT=$HOME/work GUFO_SRC=$HOME/gufo EXT_SRC=$PWD MODEL_DIR=$HOME/models tools/build_gufo.sh
 gufo serve rerank --model $MODEL_DIR/qwen3-reranker-0.6b-bf16 -p 8099
 curl -s localhost:8099/v1/rerank -H 'Content-Type: application/json' \

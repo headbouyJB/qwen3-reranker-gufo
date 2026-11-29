@@ -1,15 +1,16 @@
 # Building and testing
 
 Requirements: a Gufo build that contains both of these upstream changes (gufo-org/gufo): #1443, the `rerank`
-capability (`gufo serve rerank`, `rerank.hpp`; open), and #1442, which lets Gufo's tokenizer load the Qwen3
-`tokenizer.json` pre-tokenizer split as shipped (in `main`). Without #1442 the model's tokenizer file is rejected; without #1443
+capability (`gufo serve rerank`, `rerank.hpp`), and #1442, which lets Gufo's tokenizer load the Qwen3
+`tokenizer.json` pre-tokenizer split as shipped. Both are in upstream `main` (from `a07856bb`; built and gated at
+`f79f98a0`), so a plain checkout of `main` is enough. Without #1442 the model's tokenizer file is rejected; without #1443
 there is no `rerank` capability to register with. Verified on gfx1151 (Strix Halo) with ROCm 7.14 (standalone tools)
 and Gufo's nix devshell (in-tree build).
 
 | Variable | Meaning |
 | --- | --- |
 | `WORK_ROOT` | scratch directory for build outputs |
-| `GUFO_SRC` | Gufo checkout with the rerank capability (default `$WORK_ROOT/gufo-src`) |
+| `GUFO_SRC` | Gufo checkout of `main` (default `$WORK_ROOT/gufo-src`) |
 | `EXT_SRC` | this repository (default: its own root) |
 | `MODEL_DIR` | directory containing the model directories (mounted read-only at `/models` in the container) |
 | `GOLDEN_DIR` | `goldens/` of this repository |
