@@ -5,8 +5,8 @@ through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/
 
 Status: **development (0.1.0), not released.** Maintainer: headbouyJB.
 
-Supported Gufo revisions: Gufo `main` with the PR branch for the `rerank` capability (headbouyJB/gufo, tip `4479e9d1`,
-rebased on `main` at `c18c6cf4`) on top. Requirements:
+Supported Gufo revisions: Gufo `main` with the PR branch for the `rerank` capability (headbouyJB/gufo, tip `29f696db`,
+rebased on `main` at `00fd89c5`) on top. Requirements:
 
 - a Gufo build that contains **gufo-org/gufo #1443** (the `rerank` capability; discussion #1434), which is open, and
   **gufo-org/gufo #1442** (accept the Qwen3 pre-tokenizer split, so the model's `tokenizer.json` loads as shipped),
