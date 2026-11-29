@@ -3,9 +3,9 @@
 A [Gufo](https://github.com/gufo-org/gufo) extension that serves **Qwen3-Reranker-0.6B** (official BF16 safetensors)
 through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` and `/v2/rerank`.
 
-Status: **development (0.1.0), not released.** Maintainer: headbouyJB.
+Status: **0.1.0**, first release. Maintainer: headbouyJB.
 
-Supported Gufo revisions: upstream Gufo `main` from `a07856bb` on (built and gated at `f79f98a0`). Requirements:
+Supported Gufo revisions: any Gufo whose extension API is 0.3.57 or newer, which is upstream Gufo `main` from `a07856bb` on (built and gated at `f79f98a0`); Gufo v0.37.0 and older are not supported. Requirements:
 
 - a Gufo build that contains **gufo-org/gufo #1443** (the `rerank` capability and `gufo serve rerank`; discussion
   #1434) and **gufo-org/gufo #1442** (accept the Qwen3 pre-tokenizer split, so the model's `tokenizer.json` loads as
@@ -29,6 +29,16 @@ Supported Gufo revisions: upstream Gufo `main` from `a07856bb` on (built and gat
   is refused with a 400 `unsupported_input` that names the input.
 
 ## Build and use
+
+As a module, on a Gufo source build or package with extension API 0.3.57 or newer (see Gufo's `docs/extensions.md` for what a module build needs):
+
+```sh
+gufo extension install qwen3_reranker   # once the Gufo extension registry lists it
+gufo extension install https://github.com/headbouyJB/qwen3-reranker-gufo@<commit> --yes
+gufo extension list                     # qwen3_reranker 0.1.0 [installed, ready]
+```
+
+Or compiled into Gufo:
 
 ```sh
 # in-tree build (upstream Gufo main, extension compiled in) and tests: see BUILD.md
@@ -91,7 +101,7 @@ the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) a
 ## Limitations
 
 - **0.6B only.** The kernels are specialised to hidden 1024, 16 query / 8 KV heads, head dim 128, intermediate 3072.
-  4B and 8B are recognised by the probe and refused with a clear message; they are future work ([docs/FORWARD.md](docs/FORWARD.md)).
+  The probe needs a single `model.safetensors` file. The official 4B and 8B repositories ship sharded weights, so the probe does not claim them and Gufo reports its generic no-provider error. A single-file checkpoint of another shape is claimed and then refused with "unsupported model shape". 4B and 8B are future work ([docs/FORWARD.md](docs/FORWARD.md)).
 - **No quantised variant** (Q8_0 or other): the engine uses the official BF16 weights unchanged.
 - gfx1151 only; other GPUs and Windows are untested.
 - A pair above 8,192 tokens is refused (`kInputTooLong`, HTTP 4xx) unless the request sets `"truncate": true`, which cuts the document's tail like the model card's snippet. With `QWEN3_RERANKER_TRUNCATE=1` every request is truncated (the request's boolean cannot tell an absent flag from false).
@@ -111,6 +121,6 @@ the remaining gap and what bounds it are in [docs/FORWARD.md](docs/FORWARD.md) a
 
 ## Release history
 
-- 0.1.0 (unreleased): first complete version; exact scoring, packed GPU forward, canonical tiling with an exact shared prefix, causally bit-invariant attention.
+- 0.1.0: first release; exact scoring, packed GPU forward, canonical tiling with an exact shared prefix, causally bit-invariant attention.
 
 Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md). License: MIT.
