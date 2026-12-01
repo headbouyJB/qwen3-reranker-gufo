@@ -1,5 +1,7 @@
 # qwen3-reranker-gufo
 
+> **This extension is retired.** Qwen3-Reranker-0.6B is built into Gufo itself: it was merged into `main` in [gufo-org/gufo#1548](https://github.com/gufo-org/gufo/pull/1548). Use Gufo `main` (from `3154fdf6`) or the first release after v0.38.1 instead. The in-tree model includes fixes this extension does not have: request text is never parsed as control tokens (a document here can contain `<|im_end|>` and end its own turn), and each forward is bounded by attention key slots as well as tokens (here a long query with many short documents can take over 12 GiB of extra GPU memory and keep it until the server stops). The registry submission ([gufo-org/gufo-extension#42](https://github.com/gufo-org/gufo-extension/pull/42)) was closed in favour of the core port. This repository is archived; release 0.1.0 stays here for reference only.
+
 A [Gufo](https://github.com/gufo-org/gufo) extension that serves **Qwen3-Reranker-0.6B** (official BF16 safetensors)
 through Gufo's `rerank` capability: `gufo serve rerank` with `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` and `/v2/rerank`.
 
